@@ -1,0 +1,21 @@
+{
+  "id": "./",
+  "name": "ドライブでゴー！",
+  "short_name": "ドライブでゴー！",
+  "description": "ようじむけの くるまの どらいぶげーむ。ひらがなだけで あそべて、りんごを たくさん ひろうよ。",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#b5d97d",
+  "theme_color": "#b5d97d",
+  "lang": "ja",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

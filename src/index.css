@@ -1,0 +1,221 @@
+@import "tailwindcss";
+
+/* ブラウザのデフォルトスタイルをリセット（iOS Safari / Android Chrome 共通） */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100dvh;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background-color: #b5d97d;
+  color: #4a3a28;
+  font-family: 'M PLUS Rounded 1c', 'Hiragino Maru Gothic ProN', 'Yu Gothic',
+    system-ui, -apple-system, sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
+}
+
+/* テキスト入力要素のみ選択・入力を許可（拡張時の共通ルール） */
+input,
+textarea {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* クリーム色のえほんふうパネル */
+.storybook-panel {
+  background: linear-gradient(180deg, #fffdf5 0%, #f8edd2 100%);
+  border: 2.5px solid #b99762;
+  box-shadow:
+    0 4px 0 rgba(122, 92, 48, 0.22),
+    0 8px 20px rgba(74, 58, 40, 0.14),
+    inset 0 2px 0 rgba(255, 255, 255, 0.85);
+}
+
+.storybook-panel-soft {
+  background: linear-gradient(180deg, rgba(255, 253, 245, 0.96) 0%, rgba(248, 237, 210, 0.96) 100%);
+  border: 2px solid #c9a870;
+  box-shadow: 0 3px 10px rgba(74, 58, 40, 0.14);
+}
+
+/* まるくて おしやすい ボタン */
+.storybook-btn {
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    filter 140ms ease,
+    box-shadow 140ms ease;
+  touch-action: manipulation;
+}
+
+.storybook-btn:active {
+  transform: translateY(3px) scale(0.97);
+}
+
+.storybook-btn-primary {
+  background: linear-gradient(180deg, #ff7a5c 0%, #ef4f38 100%);
+  border: 3px solid #9e2d1e;
+  color: #fffdf7;
+  box-shadow:
+    0 5px 0 #9e2d1e,
+    0 10px 22px rgba(158, 45, 30, 0.26),
+    inset 0 2px 0 rgba(255, 255, 255, 0.35);
+}
+
+.storybook-btn-primary:hover {
+  filter: brightness(1.04);
+}
+
+.storybook-btn-primary:active {
+  box-shadow:
+    0 2px 0 #9e2d1e,
+    0 4px 10px rgba(158, 45, 30, 0.22),
+    inset 0 2px 0 rgba(255, 255, 255, 0.3);
+}
+
+.storybook-btn-yellow {
+  background: linear-gradient(180deg, #ffe787 0%, #f5bd42 100%);
+  border: 2.5px solid #9e6e14;
+  color: #5a3c06;
+  box-shadow:
+    0 3px 0 #9e6e14,
+    inset 0 2px 0 rgba(255, 255, 255, 0.55);
+}
+
+.storybook-btn-yellow:active {
+  box-shadow:
+    0 1px 0 #9e6e14,
+    inset 0 2px 0 rgba(255, 255, 255, 0.45);
+}
+
+.storybook-btn-cream {
+  background: linear-gradient(180deg, #fffdf6 0%, #f2e4c2 100%);
+  border: 2.5px solid #a8864f;
+  color: #543e22;
+  box-shadow:
+    0 3px 0 #a8864f,
+    inset 0 2px 0 rgba(255, 255, 255, 0.7);
+}
+
+.storybook-btn-cream:active {
+  box-shadow:
+    0 1px 0 #a8864f,
+    inset 0 2px 0 rgba(255, 255, 255, 0.5);
+}
+
+/* おえかきふう ほんわか わく */
+.text-stroke-warm {
+  text-shadow:
+    0 2px 0 #5b432a,
+    0 -1.5px 0 #5b432a,
+    1.5px 0 0 #5b432a,
+    -1.5px 0 0 #5b432a,
+    1.5px 1.5px 0 #5b432a,
+    -1.5px 1.5px 0 #5b432a,
+    0 4px 10px rgba(74, 58, 40, 0.25);
+}
+
+.text-stroke-soft {
+  text-shadow:
+    0 2px 0 rgba(74, 58, 40, 0.7),
+    1px 1px 0 rgba(74, 58, 40, 0.5),
+    -1px 1px 0 rgba(74, 58, 40, 0.5);
+}
+
+/* せーふえりあ ぱでぃんぐ ゆーてぃりてぃ */
+.safe-pad-top {
+  padding-top: max(10px, env(safe-area-inset-top));
+}
+.safe-pad-bottom {
+  padding-bottom: max(14px, env(safe-area-inset-bottom));
+}
+.safe-pad-x {
+  padding-left: max(10px, env(safe-area-inset-left));
+  padding-right: max(10px, env(safe-area-inset-right));
+}
+
+/* りんごが ぽんっと はねる */
+@keyframes applePop {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(1.26) rotate(-6deg);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.animate-apple-pop {
+  animation: applePop 260ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* ごーるがめんの おいわい あにめーしょん */
+@keyframes gentleFloat {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-7px);
+  }
+}
+
+.animate-gentle-float {
+  animation: gentleFloat 2.4s ease-in-out infinite;
+}
+
+@keyframes arrowNudgeLeft {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  50% {
+    transform: translateX(-5px);
+  }
+}
+
+@keyframes arrowNudgeRight {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  50% {
+    transform: translateX(5px);
+  }
+}
+
+.animate-nudge-left {
+  animation: arrowNudgeLeft 1.4s ease-in-out infinite;
+}
+
+.animate-nudge-right {
+  animation: arrowNudgeRight 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-gentle-float,
+  .animate-nudge-left,
+  .animate-nudge-right,
+  .animate-apple-pop {
+    animation: none;
+  }
+}
+
+.play-canvas {
+  touch-action: none;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
