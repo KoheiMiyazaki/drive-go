@@ -2,6 +2,8 @@ import {
   APP_DATA,
   type ColorId,
   type CourseLengthId,
+  type DestinationCount,
+  type GameSpeedId,
   type ObstacleDensityId,
   type VehicleId,
 } from './gameData';
@@ -12,6 +14,8 @@ export interface SaveData {
   obstacleDensity: ObstacleDensityId;
   signalsEnabled: boolean;
   courseLengthId: CourseLengthId;
+  destinationCount: DestinationCount;
+  gameSpeedId: GameSpeedId;
   soundEnabled: boolean;
   bestApples: number;
   totalApples: number;
@@ -26,6 +30,8 @@ const DEFAULT_SAVE: SaveData = {
   obstacleDensity: 'none',
   signalsEnabled: false,
   courseLengthId: 'normal',
+  destinationCount: 3,
+  gameSpeedId: 'slow',
   soundEnabled: true,
   bestApples: 0,
   totalApples: 0,
@@ -46,6 +52,14 @@ function isValidObstacleDensity(v: unknown): v is ObstacleDensityId {
 
 function isValidCourseId(v: unknown): v is CourseLengthId {
   return APP_DATA.courses.some((item) => item.id === v);
+}
+
+function isValidDestinationCount(v: unknown): v is DestinationCount {
+  return APP_DATA.destinationCountOptions.some((item) => item.count === v);
+}
+
+function isValidGameSpeedId(v: unknown): v is GameSpeedId {
+  return APP_DATA.gameSpeedOptions.some((item) => item.id === v);
 }
 
 export function loadSaveData(): SaveData {
@@ -75,6 +89,12 @@ export function loadSaveData(): SaveData {
         !resetCourseV3 && isValidCourseId(parsed.courseLengthId)
           ? parsed.courseLengthId
           : DEFAULT_SAVE.courseLengthId,
+      destinationCount: isValidDestinationCount(parsed.destinationCount)
+        ? parsed.destinationCount
+        : DEFAULT_SAVE.destinationCount,
+      gameSpeedId: isValidGameSpeedId(parsed.gameSpeedId)
+        ? parsed.gameSpeedId
+        : DEFAULT_SAVE.gameSpeedId,
       soundEnabled:
         typeof parsed.soundEnabled === 'boolean'
           ? parsed.soundEnabled

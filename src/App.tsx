@@ -25,9 +25,11 @@ import {
   getCourseById,
   getLocationById,
   getVehicleById,
-  pickRandomDestination,
+  pickRandomRoute,
   type ColorId,
   type CourseLengthId,
+  type DestinationCount,
+  type GameSpeedId,
   type LocationId,
   type ObstacleDensityId,
   type VehicleId,
@@ -49,19 +51,28 @@ export function App() {
   const [courseLengthId, setCourseLengthId] = useState<CourseLengthId>(
     initialSave.courseLengthId
   );
+  const [destinationCount, setDestinationCount] = useState<DestinationCount>(
+    initialSave.destinationCount
+  );
+  const [gameSpeedId, setGameSpeedId] = useState<GameSpeedId>(
+    initialSave.gameSpeedId
+  );
   const [soundEnabled, setSoundEnabled] = useState<boolean>(initialSave.soundEnabled);
   const [bestApples, setBestApples] = useState<number>(initialSave.bestApples);
   const [totalApples, setTotalApples] = useState<number>(initialSave.totalApples);
 
   const [score, setScore] = useState<number>(0);
   const [scorePopKey, setScorePopKey] = useState<number>(0);
-  const [startLocationId, setStartLocationId] = useState<LocationId>(() =>
-    pickRandomDestination()
-  );
-  const [goalLocationId, setGoalLocationId] = useState<LocationId>(() =>
-    pickRandomDestination()
+  const [route, setRoute] = useState<LocationId[]>(() =>
+    pickRandomRoute(initialSave.destinationCount)
   );
   const [goalDistanceInfo, setGoalDistanceInfo] = useState<GoalDistanceHudInfo | null>(null);
+  const [checkpointToast, setCheckpointToast] = useState<{
+    stopNumber: number;
+    reachedLocationId: LocationId;
+    nextLocationId: LocationId | null;
+    totalStops: number;
+  } | null>(null);
   const [signalInfo, setSignalInfo] = useState<SignalHudInfo | null>(null);
   const [forkHint, setForkHint] = useState<ForkHintHudInfo | null>(null);
   const [showMoveHint, setShowMoveHint] = useState<boolean>(true);
@@ -70,12 +81,14 @@ export function App() {
   const [roundKey, setRoundKey] = useState<number>(1);
   const [showDetailSettings, setShowDetailSettings] = useState<boolean>(false);
 
-  // 初期表示でスタートとゴールが同じ地点にならないように保証
+  // 経由ゴール到着トーストを自動で消す
   useEffect(() => {
-    if (startLocationId === goalLocationId) {
-      setGoalLocationId(pickRandomDestination(startLocationId));
-    }
-  }, [startLocationId, goalLocationId]);
+    if (!checkpointToast) return;
+    const timer = window.setTimeout(() => {
+      setCheckpointToast(null);
+    }, 2400);
+    return () => window.clearTimeout(timer);
+  }, [checkpointToast]);
 
   useEffect(() => {
     soundManager.setEnabled(soundEnabled);
@@ -88,6 +101,8 @@ export function App() {
       obstacleDensity,
       signalsEnabled,
       courseLengthId,
+      destinationCount,
+      gameSpeedId,
       soundEnabled,
       bestApples,
       totalApples,
@@ -99,6 +114,8 @@ export function App() {
     obstacleDensity,
     signalsEnabled,
     courseLengthId,
+    destinationCount,
+    gameSpeedId,
     soundEnabled,
     bestApples,
     totalApples,
@@ -134,6 +151,19 @@ export function App() {
     setCourseLengthId(id);
   }, []);
 
+  const handleSelectDestinationCount = useCallback((count: DestinationCount) => {
+    soundManager.unlock();
+    soundManager.playTap();
+    setDestinationCount(count);
+    setRoute((prev) => pickRandomRoute(count, prev[0]));
+  }, []);
+
+  const handleSelectGameSpeed = useCallback((id: GameSpeedId) => {
+    soundManager.unlock();
+    soundManager.playTap();
+    setGameSpeedId(id);
+  }, []);
+
   const handleToggleDetailSettings = useCallback(() => {
     soundManager.unlock();
     soundManager.playTap();
@@ -153,21 +183,28 @@ export function App() {
   }, []);
 
   const beginRound = useCallback(
-    (nextStart: LocationId, nextGoal: LocationId) => {
+    (nextRoute: LocationId[]) => {
       const course = getCourseById(courseLengthId);
-      setStartLocationId(nextStart);
-      setGoalLocationId(nextGoal);
+      setRoute(nextRoute);
       setScore(0);
       setIsNewRecord(false);
       setEndedByGoal(false);
-      setGoalDistanceInfo(
-        course.goalDistancePx !== null
-          ? {
-              meters: Math.ceil(course.goalDistancePx / APP_DATA.roadEvents.pixelsPerMeter),
-              progress: 0,
-            }
-          : null
-      );
+      setCheckpointToast(null);
+      if (course.goalDistancePx !== null && nextRoute.length >= 2) {
+        const destCount = nextRoute.length - 1;
+        const legPx = course.goalDistancePx;
+        const totalPx = legPx * destCount;
+        setGoalDistanceInfo({
+          meters: Math.ceil(totalPx / APP_DATA.roadEvents.pixelsPerMeter),
+          progress: 0,
+          stopRatios: Array.from({ length: destCount }, (_, i) => (i + 1) / destCount),
+          reachedCount: 0,
+          totalStops: destCount,
+          nextLocationId: nextRoute[1],
+        });
+      } else {
+        setGoalDistanceInfo(null);
+      }
       setSignalInfo(null);
       setForkHint(null);
       setShowMoveHint(true);
@@ -180,21 +217,23 @@ export function App() {
   const startGame = useCallback(() => {
     soundManager.unlock();
     soundManager.playTap();
-    const safeGoal =
-      goalLocationId === startLocationId
-        ? pickRandomDestination(startLocationId)
-        : goalLocationId;
-    beginRound(startLocationId, safeGoal);
-  }, [beginRound, startLocationId, goalLocationId]);
+    const safeRoute =
+      route.length === destinationCount + 1
+        ? route
+        : pickRandomRoute(destinationCount, route[0]);
+    beginRound(safeRoute);
+  }, [beginRound, destinationCount, route]);
 
   const handlePlayAgain = useCallback(() => {
     soundManager.unlock();
     soundManager.playTap();
-    // もういちど！のときは 到着した地点を次のスタートにして、新しいゴール地点をランダムに選ぶ
-    const nextStart = endedByGoal ? goalLocationId : pickRandomDestination();
-    const nextGoal = pickRandomDestination(nextStart);
-    beginRound(nextStart, nextGoal);
-  }, [beginRound, endedByGoal, goalLocationId]);
+    // もういちど！のときは 最後に到着した地点を次のスタートにして、新しい複数目的地ルートを選ぶ
+    const lastStop = route[route.length - 1];
+    const nextRoute = endedByGoal
+      ? pickRandomRoute(destinationCount, lastStop)
+      : pickRandomRoute(destinationCount);
+    beginRound(nextRoute);
+  }, [beginRound, destinationCount, endedByGoal, route]);
 
   const finishGame = useCallback(
     (finalScore: number, byGoal: boolean) => {
@@ -220,6 +259,23 @@ export function App() {
   const handleGoalDistanceChange = useCallback((info: GoalDistanceHudInfo | null) => {
     setGoalDistanceInfo(info);
   }, []);
+
+  const handleCheckpointReached = useCallback(
+    (
+      stopNumber: number,
+      reachedLocationId: LocationId,
+      nextLocationId: LocationId | null,
+      totalStops: number
+    ) => {
+      setCheckpointToast({
+        stopNumber,
+        reachedLocationId,
+        nextLocationId,
+        totalStops,
+      });
+    },
+    []
+  );
 
   const handleSignalChange = useCallback((info: SignalHudInfo | null) => {
     setSignalInfo(info);
@@ -257,19 +313,17 @@ export function App() {
     soundManager.unlock();
     soundManager.playTap();
     soundManager.stopEngine();
-    const nextStart = pickRandomDestination();
-    const nextGoal = pickRandomDestination(nextStart);
-    setStartLocationId(nextStart);
-    setGoalLocationId(nextGoal);
+    setRoute(pickRandomRoute(destinationCount));
+    setCheckpointToast(null);
     setSignalInfo(null);
     setForkHint(null);
     setMode('title');
-  }, []);
+  }, [destinationCount]);
 
   const currentVehicle = getVehicleById(vehicleId);
   const currentColor = getColorById(colorId);
-  const startLocation = getLocationById(startLocationId);
-  const goalLocation = getLocationById(goalLocationId);
+  const finalGoalLocationId = route[route.length - 1] ?? 'kindergarten';
+  const goalLocation = getLocationById(finalGoalLocationId);
   const isEndless = getCourseById(courseLengthId).goalDistancePx === null;
 
   const isSignalGreen = signalInfo?.phase === 'green';
@@ -301,11 +355,12 @@ export function App() {
         obstacleDensity={obstacleDensity}
         signalsEnabled={signalsEnabled}
         courseLengthId={courseLengthId}
-        startLocationId={startLocationId}
-        goalLocationId={goalLocationId}
+        gameSpeedId={gameSpeedId}
+        route={route}
         roundKey={roundKey}
         onScoreChange={handleScoreChange}
         onGoalDistanceChange={handleGoalDistanceChange}
+        onCheckpointReached={handleCheckpointReached}
         onSignalChange={handleSignalChange}
         onForkHintChange={handleForkHintChange}
         onTouchStateChange={handleTouchStateChange}
@@ -530,16 +585,79 @@ export function App() {
                       })}
                     </div>
                   </section>
+                  {/* もくてきちの かず（1こ / 3こ / 5こ） */}
+                  <section className="flex flex-col gap-1.5">
+                    <p className="text-[14px] font-extrabold text-[#6b4d24]">
+                      {APP_DATA.text.pickDestinationCount}
+                    </p>
+                    <div className="grid grid-cols-3 gap-2">
+                      {APP_DATA.destinationCountOptions.map((opt) => {
+                        const active = opt.count === destinationCount;
+                        return (
+                          <button
+                            key={opt.count}
+                            type="button"
+                            onClick={() => handleSelectDestinationCount(opt.count)}
+                            className={`storybook-btn rounded-2xl py-2 px-2 flex items-center justify-center cursor-pointer ${
+                              active
+                                ? 'bg-[#ffe6b0] border-[2.5px] border-[#d98414] text-[#543406]'
+                                : 'bg-[#fffdf6] border-2 border-[#d4ba8b] text-[#6b4d24]'
+                            }`}
+                          >
+                            <span className="text-[14px] font-extrabold whitespace-nowrap leading-tight">
+                              {opt.label}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+
+                  {/* スピード（ゆっくり / ふつう / はやい） */}
+                  <section className="flex flex-col gap-1.5">
+                    <p className="text-[14px] font-extrabold text-[#6b4d24]">
+                      {APP_DATA.text.pickGameSpeed}
+                    </p>
+                    <div className="grid grid-cols-3 gap-2">
+                      {APP_DATA.gameSpeedOptions.map((spd) => {
+                        const active = spd.id === gameSpeedId;
+                        return (
+                          <button
+                            key={spd.id}
+                            type="button"
+                            onClick={() => handleSelectGameSpeed(spd.id)}
+                            className={`storybook-btn rounded-2xl py-2 px-1.5 flex items-center justify-center cursor-pointer ${
+                              active
+                                ? 'bg-[#d8efff] border-[2.5px] border-[#2e85c9] text-[#144770]'
+                                : 'bg-[#fffdf6] border-2 border-[#d4ba8b] text-[#6b4d24]'
+                            }`}
+                          >
+                            <span className="text-[13px] font-extrabold whitespace-nowrap leading-tight">
+                              {spd.label}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
                 </div>
               )}
             </div>
 
-            {/* こんかいの おでかけ ルート（ランダムな スタート・ゴール） */}
+            {/* こんかいの おでかけ ルート（複数地点を経由！） */}
             {!isEndless && (
-              <div className="rounded-2xl bg-[#fff7de] border-2 border-[#dfc388] px-3.5 py-2 flex items-center justify-center gap-2 text-[14px] sm:text-[15px] font-extrabold text-[#5a3b1e] flex-wrap">
-                <span className="truncate max-w-[44%]">{startLocation.label}</span>
-                <span className="text-[#c98018] shrink-0" aria-hidden="true">→</span>
-                <span className="truncate max-w-[44%]">{goalLocation.label}</span>
+              <div className="rounded-2xl bg-[#fff7de] border-2 border-[#dfc388] px-3 py-2 flex items-center justify-center gap-1.5 text-[13px] sm:text-[14px] font-extrabold text-[#5a3b1e] flex-wrap">
+                {route.map((locId, idx) => (
+                  <React.Fragment key={`${locId}-${idx}`}>
+                    {idx > 0 && (
+                      <span className="text-[#c98018] shrink-0" aria-hidden="true">→</span>
+                    )}
+                    <span className="flex items-center gap-1 whitespace-nowrap">
+                      <LocationMiniIcon locationId={locId} className="w-6 h-6 shrink-0" />
+                      <span>{getLocationById(locId).label}</span>
+                    </span>
+                  </React.Fragment>
+                ))}
               </div>
             )}
 
@@ -606,10 +724,10 @@ export function App() {
               </button>
             </div>
 
-            {/* みぎ：ゴールまでの しかく シークバー（すうじ なし！くるまが ゴールへ すすむよ） */}
+            {/* みぎ：全もくてきちつきの しかく シークバー（くるまが 各ゴールを通って さいごまで すすむよ） */}
             {goalDistanceInfo !== null ? (
-              <div className="storybook-panel rounded-[22px] px-2.5 sm:px-3.5 py-1.5 flex items-center gap-2 sm:gap-2.5 flex-1 min-w-0 max-w-[440px]">
-                <div className="relative flex-1 min-w-[70px] h-8 flex items-center">
+              <div className="storybook-panel rounded-[22px] px-2.5 sm:px-3.5 py-1.5 flex items-center gap-2 sm:gap-2.5 flex-1 min-w-0 max-w-[460px]">
+                <div className="relative flex-1 min-w-[96px] h-9 flex items-center mr-1">
                   {/* しーくばーの みち */}
                   <div className="w-full h-3.5 sm:h-4 rounded-full bg-[#e6d7b5] border-2 border-[#bfa472] overflow-hidden">
                     <div
@@ -626,9 +744,44 @@ export function App() {
                     className="absolute left-0 top-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full bg-[#fffdf5] border-2 border-[#947748]"
                     aria-hidden="true"
                   />
+                  {/* とちゅうの 経由地点・さいごの ゴール マーカー */}
+                  {goalDistanceInfo.stopRatios.map((ratio, idx) => {
+                    const locId = route[idx + 1] ?? finalGoalLocationId;
+                    const reached = idx < goalDistanceInfo.reachedCount;
+                    const isNext = idx === goalDistanceInfo.reachedCount;
+                    const iconSize =
+                      goalDistanceInfo.totalStops >= 5
+                        ? isNext
+                          ? 'w-7 h-7 sm:w-8 sm:h-8'
+                          : 'w-6 h-6 sm:w-7 sm:h-7'
+                        : isNext
+                          ? 'w-8 h-8 sm:w-9 sm:h-9'
+                          : 'w-7 h-7 sm:w-8 sm:h-8';
+                    return (
+                      <div
+                        key={`cp-${idx}`}
+                        className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 pointer-events-none transition-transform duration-200 ${
+                          reached ? 'opacity-65 scale-90' : isNext ? 'scale-105 z-10' : 'opacity-90'
+                        }`}
+                        style={{ left: `${Math.max(10, Math.min(98, ratio * 100))}%` }}
+                      >
+                        <div className="relative">
+                          <LocationMiniIcon locationId={locId} className={iconSize} />
+                          {reached && (
+                            <span
+                              className="absolute -top-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-[#52b859] border border-white flex items-center justify-center text-[9px] font-black text-white leading-none"
+                              aria-hidden="true"
+                            >
+                              ✓
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
                   {/* はしる じぶんの くるま マーカー */}
                   <div
-                    className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 transition-[left] duration-75 pointer-events-none drop-shadow-sm"
+                    className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 transition-[left] duration-75 pointer-events-none drop-shadow-sm z-20"
                     style={{
                       left: `${Math.max(6, Math.min(96, goalDistanceInfo.progress * 100))}%`,
                     }}
@@ -643,16 +796,11 @@ export function App() {
                   </div>
                 </div>
 
-                {/* ゴール 地点の イラスト（もじが よめなくても わかる！） */}
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <LocationMiniIcon
-                    locationId={goalLocationId}
-                    className="w-9 h-9 sm:w-10 sm:h-10 shrink-0"
-                  />
-                  <span className="hidden md:inline text-[13px] font-extrabold text-[#5a3e1c] whitespace-nowrap max-w-[110px] truncate">
-                    {goalLocation.label}
-                  </span>
-                </div>
+                {/* つぎの ゴール 名（タブレット以上） */}
+                <span className="hidden md:inline text-[12px] font-extrabold text-[#5a3e1c] whitespace-nowrap max-w-[116px] truncate shrink-0">
+                  {APP_DATA.text.nextStopPrefix}
+                  {getLocationById(goalDistanceInfo.nextLocationId).label}
+                </span>
               </div>
             ) : (
               <button
@@ -664,6 +812,30 @@ export function App() {
               </button>
             )}
           </div>
+
+          {/* 途中のゴール 到着バナー（止まらずにそのまま 次の地点へ！） */}
+          {mode === 'playing' && checkpointToast && !signalInfo && !forkHint && (
+            <div className="pointer-events-none absolute top-[68px] sm:top-[76px] left-0 right-0 z-10 safe-pad-top safe-pad-x flex justify-center px-3">
+              <div className="storybook-panel rounded-[24px] px-4 py-2 sm:px-5 sm:py-2.5 flex items-center gap-2.5 border-[3px] border-[#52b859] bg-[#f4ffe8]">
+                <LocationMiniIcon
+                  locationId={checkpointToast.reachedLocationId}
+                  className="w-9 h-9 sm:w-10 sm:h-10 shrink-0"
+                />
+                <div className="flex flex-col leading-tight">
+                  <span className="text-[16px] sm:text-[18px] font-extrabold text-[#2b7a32] whitespace-nowrap">
+                    {checkpointToast.stopNumber}
+                    {APP_DATA.text.checkpointSuffix}
+                  </span>
+                  {checkpointToast.nextLocationId && (
+                    <span className="text-[12px] sm:text-[13px] font-extrabold text-[#5a3b1e] whitespace-nowrap">
+                      {APP_DATA.text.nextStopPrefix}
+                      {getLocationById(checkpointToast.nextLocationId).label}！
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* 分かれ道の 事前ガイド（数秒前に おおきな みぎ/ひだり やじるし！） */}
           {mode === 'playing' && forkHint && !signalInfo && (
@@ -916,6 +1088,30 @@ export function App() {
                   })}
                 </div>
               </div>
+              <div className="flex flex-col gap-1">
+                <p className="text-[13px] font-extrabold text-[#6b4d24] text-center">
+                  {APP_DATA.text.pickGameSpeed}
+                </p>
+                <div className="grid grid-cols-3 gap-2">
+                  {APP_DATA.gameSpeedOptions.map((spd) => {
+                    const active = spd.id === gameSpeedId;
+                    return (
+                      <button
+                        key={spd.id}
+                        type="button"
+                        onClick={() => handleSelectGameSpeed(spd.id)}
+                        className={`storybook-btn rounded-2xl py-2 px-1.5 text-[13px] font-extrabold cursor-pointer whitespace-nowrap ${
+                          active
+                            ? 'bg-[#d8efff] border-[2.5px] border-[#2e85c9] text-[#144770]'
+                            : 'bg-[#fffdf6] border-2 border-[#d4ba8b] text-[#6b4d24]'
+                        }`}
+                      >
+                        {spd.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
             <div className="w-full flex flex-col gap-2.5">
@@ -972,9 +1168,19 @@ export function App() {
                   : APP_DATA.text.endTitle}
               </h2>
               {endedByGoal && (
-                <p className="text-[14px] sm:text-[15px] font-extrabold text-[#7c5e35]">
-                  {startLocation.label} → {goalLocation.label}
-                </p>
+                <div className="flex items-center justify-center gap-1 flex-wrap text-[12px] sm:text-[13px] font-extrabold text-[#7c5e35] pt-1">
+                  {route.map((locId, idx) => (
+                    <React.Fragment key={`res-${locId}-${idx}`}>
+                      {idx > 0 && (
+                        <span className="text-[#c98018] shrink-0" aria-hidden="true">→</span>
+                      )}
+                      <span className="flex items-center gap-1 whitespace-nowrap">
+                        <LocationMiniIcon locationId={locId} className="w-5 h-5 shrink-0" />
+                        <span>{getLocationById(locId).label}</span>
+                      </span>
+                    </React.Fragment>
+                  ))}
+                </div>
               )}
             </div>
 

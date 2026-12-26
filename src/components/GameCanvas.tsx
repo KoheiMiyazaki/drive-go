@@ -33,11 +33,14 @@ import {
 import {
   APP_DATA,
   getCourseById,
+  getGameSpeedById,
+  getLocationById,
   getObstacleDensityById,
   getVehicleById,
   pickRandomDestination,
   type ColorId,
   type CourseLengthId,
+  type GameSpeedId,
   type LocationId,
   type ObstacleDensityId,
   type VehicleId,
@@ -55,8 +58,16 @@ export interface SignalHudInfo {
 
 export interface GoalDistanceHudInfo {
   meters: number;
-  /** 0 (しゅっぱつ) 〜 1 (ごーる) */
+  /** 0 (しゅっぱつ) 〜 1 (さいごの ごーる) */
   progress: number;
+  /** 各もくてきちの 位置比率 (0..1) */
+  stopRatios: number[];
+  /** とうちゃく済みの もくてきち数 */
+  reachedCount: number;
+  /** もくてきちの ごうけい数 */
+  totalStops: number;
+  /** いま むかっている 次の もくてきち */
+  nextLocationId: LocationId;
 }
 
 export interface ForkHintHudInfo {
@@ -71,11 +82,17 @@ interface GameCanvasProps {
   obstacleDensity: ObstacleDensityId;
   signalsEnabled: boolean;
   courseLengthId: CourseLengthId;
-  startLocationId: LocationId;
-  goalLocationId: LocationId;
+  gameSpeedId: GameSpeedId;
+  route: LocationId[];
   roundKey: number;
   onScoreChange: (score: number, isGolden: boolean) => void;
   onGoalDistanceChange: (info: GoalDistanceHudInfo | null) => void;
+  onCheckpointReached: (
+    stopNumber: number,
+    reachedLocationId: LocationId,
+    nextLocationId: LocationId | null,
+    totalStops: number
+  ) => void;
   onSignalChange: (info: SignalHudInfo | null) => void;
   onForkHintChange: (info: ForkHintHudInfo | null) => void;
   onTouchStateChange: (isTouching: boolean, showHint: boolean) => void;
@@ -156,11 +173,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   obstacleDensity,
   signalsEnabled,
   courseLengthId,
-  startLocationId,
-  goalLocationId,
+  gameSpeedId,
+  route,
   roundKey,
   onScoreChange,
   onGoalDistanceChange,
+  onCheckpointReached,
   onSignalChange,
   onForkHintChange,
   onTouchStateChange,
@@ -175,11 +193,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   const obstacleDensityRef = useRef<ObstacleDensityId>(obstacleDensity);
   const signalsEnabledRef = useRef<boolean>(signalsEnabled);
   const courseLengthIdRef = useRef<CourseLengthId>(courseLengthId);
-  const startLocationIdRef = useRef<LocationId>(startLocationId);
-  const goalLocationIdRef = useRef<LocationId>(goalLocationId);
+  const gameSpeedIdRef = useRef<GameSpeedId>(gameSpeedId);
+  const routeRef = useRef<LocationId[]>(route);
   const callbacksRef = useRef({
     onScoreChange,
     onGoalDistanceChange,
+    onCheckpointReached,
     onSignalChange,
     onForkHintChange,
     onTouchStateChange,
@@ -227,17 +246,18 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   }, [courseLengthId]);
 
   useEffect(() => {
-    startLocationIdRef.current = startLocationId;
-  }, [startLocationId]);
+    gameSpeedIdRef.current = gameSpeedId;
+  }, [gameSpeedId]);
 
   useEffect(() => {
-    goalLocationIdRef.current = goalLocationId;
-  }, [goalLocationId]);
+    routeRef.current = route;
+  }, [route]);
 
   useEffect(() => {
     callbacksRef.current = {
       onScoreChange,
       onGoalDistanceChange,
+      onCheckpointReached,
       onSignalChange,
       onForkHintChange,
       onTouchStateChange,
@@ -246,6 +266,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   }, [
     onScoreChange,
     onGoalDistanceChange,
+    onCheckpointReached,
     onSignalChange,
     onForkHintChange,
     onTouchStateChange,
@@ -265,6 +286,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     score: 0,
     goalTriggered: false,
     goalWorldY: null as number | null,
+    stopWorldYs: [] as number[],
+    crossedStopFlags: [] as boolean[],
+    reachedStops: 0,
     invincibleTimer: 0,
     slowTimer: 0,
     boostTimer: 0,
@@ -274,6 +298,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     segments: [] as RoadSegment[],
     segmentCursorY: 0,
     segmentStepIndex: 0,
+    lastForkSplitY: 0,
     signals: [] as TrafficSignalState[],
     entities: [] as RoadEntity[],
     sideProps: [] as SideProp[],
@@ -301,38 +326,108 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     signalForcedHoldTimer: 0,
   });
 
+  const getTargetLocationForWorldY = (worldY: number): LocationId => {
+    const s = stateRef.current;
+    const rt = routeRef.current;
+    const stopIdx = s.stopWorldYs.findIndex((sy) => sy > worldY);
+    if (stopIdx >= 0 && rt[stopIdx + 1]) return rt[stopIdx + 1];
+    return rt[rt.length - 1] ?? pickRandomDestination();
+  };
+
+  const buildGoalHudInfo = (): GoalDistanceHudInfo | null => {
+    const s = stateRef.current;
+    if (s.goalWorldY === null || s.stopWorldYs.length === 0) return null;
+    const rt = routeRef.current;
+    const remainPx = Math.max(0, s.goalWorldY - s.scrollDistance);
+    const meters = Math.ceil(remainPx / APP_DATA.roadEvents.pixelsPerMeter);
+    const progress = Math.max(0, Math.min(1, s.scrollDistance / s.goalWorldY));
+    const stopRatios = s.stopWorldYs.map((sy) =>
+      Math.max(0.05, Math.min(1, sy / s.goalWorldY!))
+    );
+    const nextIdx = Math.min(rt.length - 1, s.reachedStops + 1);
+    return {
+      meters,
+      progress,
+      stopRatios,
+      reachedCount: s.reachedStops,
+      totalStops: s.stopWorldYs.length,
+      nextLocationId: rt[nextIdx] ?? rt[rt.length - 1],
+    };
+  };
+
   // まがりみち・わかれみち・しんごうの セグメントを さきまわりで つくる
   const ensureTrackSegments = () => {
     const s = stateRef.current;
     const goalY = s.goalWorldY;
     const horizonY = s.scrollDistance + 3800;
-    const adventureCutoff =
-      goalY !== null
-        ? goalY - APP_DATA.road.goalOneLaneLead - APP_DATA.road.laneTransitionLength - 120
-        : Infinity;
+    const leadInMargin =
+      APP_DATA.road.goalOneLaneLead + APP_DATA.road.laneTransitionLength + 120;
+    const cpOutMargin =
+      APP_DATA.roadEvents.checkpointOneLaneAfterPx +
+      APP_DATA.road.laneTransitionLength +
+      60;
 
     while (s.segmentCursorY < horizonY) {
-      // ゴールまえの 1しゃせん区間に入ったら まっすぐで きれいに つなぐ
-      if (goalY !== null && s.segmentCursorY >= adventureCutoff) {
-        const endTarget = goalY + 1400;
-        if (s.segmentCursorY < endTarget) {
+      // 次の経由地点・ゴール手前の 1しゃせん区間に入ったら まっすぐで きれいに つなぐ
+      const nextStopIdx = s.stopWorldYs.findIndex(
+        (sy, i) =>
+          (i === s.stopWorldYs.length - 1
+            ? sy + 1400
+            : sy + cpOutMargin) > s.segmentCursorY
+      );
+      const nextStopY = nextStopIdx >= 0 ? s.stopWorldYs[nextStopIdx] : null;
+      const isFinalStop =
+        nextStopIdx >= 0 && nextStopIdx === s.stopWorldYs.length - 1;
+      const nextStopCutStart =
+        nextStopY !== null ? nextStopY - leadInMargin : Infinity;
+      const nextStopCutEnd =
+        nextStopY !== null
+          ? isFinalStop
+            ? nextStopY + 1400
+            : nextStopY + cpOutMargin
+          : Infinity;
+
+      if (nextStopY !== null && s.segmentCursorY >= nextStopCutStart) {
+        if (s.segmentCursorY < nextStopCutEnd) {
           s.segments.push({
             kind: 'straight',
             startY: s.segmentCursorY,
-            endY: endTarget,
+            endY: nextStopCutEnd,
             amplitude: 0,
           });
-          s.segmentCursorY = endTarget;
+          s.segmentCursorY = nextStopCutEnd;
         }
-        break;
+        if (isFinalStop) break;
+        continue;
       }
 
       const idx = s.segmentStepIndex++;
       const pattern: ('straight' | 'curveLeft' | 'curveRight' | 'fork' | 'signal' | 'seaBridge' | 'overpass')[] =
         signalsEnabledRef.current
-          ? ['seaBridge', 'signal', 'fork', 'overpass', 'curveRight', 'signal', 'fork', 'curveLeft']
-          : ['seaBridge', 'fork', 'curveRight', 'overpass', 'curveLeft', 'fork'];
-      const nextType = idx === 0 ? 'straight' : pattern[(idx - 1) % pattern.length];
+          ? ['seaBridge', 'fork', 'signal', 'fork', 'overpass', 'fork', 'curveRight', 'fork', 'signal', 'fork', 'curveLeft', 'fork']
+          : ['seaBridge', 'fork', 'curveRight', 'fork', 'overpass', 'fork', 'curveLeft', 'fork'];
+      const scheduledType = idx === 0 ? 'straight' : pattern[(idx - 1) % pattern.length];
+
+      // もっとも遅い車（バス）でも 必ず forkIntervalSeconds 秒以内に 分かれ道が来るよう 距離ガードを入れる
+      const slowestSpeedPx = APP_DATA.road.baseScrollSpeed * 0.9;
+      const maxForkSplitGapPx =
+        slowestSpeedPx * Math.max(4, APP_DATA.roadEvents.forkIntervalSeconds - 1.2);
+      const forkLen = 1240;
+      const forkSplitOffset = Math.round(forkLen * 0.24);
+      const estNonForkLen =
+        scheduledType === 'seaBridge' || scheduledType === 'overpass'
+          ? 1520
+          : scheduledType === 'signal'
+            ? 1630
+            : scheduledType === 'curveLeft' || scheduledType === 'curveRight'
+              ? 1280
+              : 0;
+      const forceFork =
+        idx > 0 &&
+        scheduledType !== 'fork' &&
+        scheduledType !== 'straight' &&
+        s.segmentCursorY + estNonForkLen + forkSplitOffset - s.lastForkSplitY > maxForkSplitGapPx;
+      const nextType = forceFork ? 'fork' : scheduledType;
 
       if (nextType === 'straight') {
         const endY = 940;
@@ -350,20 +445,20 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             : nextType === 'fork'
               ? 1480
               : nextType === 'signal'
-                ? 1540
+                ? 1630
                 : 1280;
 
-        // ゴール手前の 1しゃせん区間にはみ出しそうな場合は ここで まっすぐに 切り替える
-        if (goalY !== null && s.segmentCursorY + estLen > adventureCutoff + 100) {
-          const endTarget = goalY + 1400;
+        // 経由地点・ゴール手前の 1しゃせん区間にはみ出しそうな場合は まっすぐに 切り替える
+        if (nextStopY !== null && s.segmentCursorY + estLen > nextStopCutStart + 100) {
           s.segments.push({
             kind: 'straight',
             startY: s.segmentCursorY,
-            endY: endTarget,
+            endY: nextStopCutEnd,
             amplitude: 0,
           });
-          s.segmentCursorY = endTarget;
-          break;
+          s.segmentCursorY = nextStopCutEnd;
+          if (isFinalStop) break;
+          continue;
         }
 
         if (nextType === 'seaBridge' || nextType === 'overpass') {
@@ -402,7 +497,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           s.segmentCursorY += restLen;
         } else if (nextType === 'fork') {
           const len = 1240;
-          const goalLoc = goalLocationIdRef.current;
+          const splitY = s.segmentCursorY + len * 0.24;
+          s.lastForkSplitY = splitY;
+          const goalLoc = getTargetLocationForWorldY(splitY);
           const wrongLoc = pickRandomDestination(goalLoc);
           const correctSide: 'left' | 'right' = Math.random() < 0.5 ? 'left' : 'right';
           s.segments.push({
@@ -428,7 +525,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           s.segmentCursorY += restLen;
         } else if (nextType === 'signal') {
           const leadLen = 1180;
-          const afterLen = 360;
+          const afterLen = 450;
           const stopY = s.segmentCursorY + leadLen;
           s.segments.push({
             kind: 'straight',
@@ -455,6 +552,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     // とおりすぎた せぐめんと・しんごうを そうじ
     s.segments = s.segments.filter((seg) => seg.endY > s.scrollDistance - 520);
     s.signals = s.signals.filter((sig) => sig.stopLineWorldY > s.scrollDistance - 480);
+    // goalY unused suppression
+    void goalY;
   };
 
   // ラウンド リセット
@@ -486,9 +585,20 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     s.signals = [];
     s.segmentCursorY = -400;
     s.segmentStepIndex = 0;
+    s.lastForkSplitY = 0;
     s.goalTriggered = false;
-    // 最初から ゴール地点の ワールドYを 固定し、周りの景色と一緒に 画面外から 近づいてくるようにする！
-    s.goalWorldY = course.goalDistancePx;
+    // 複数の 経由地点と 最後のゴール地点を 最初からワールドYに 配置し、一本の道で順番に通る！
+    if (course.goalDistancePx !== null) {
+      const destCount = Math.max(1, routeRef.current.length - 1);
+      const legPx = course.goalDistancePx;
+      s.stopWorldYs = Array.from({ length: destCount }, (_, i) => legPx * (i + 1));
+      s.goalWorldY = s.stopWorldYs[s.stopWorldYs.length - 1];
+    } else {
+      s.stopWorldYs = [];
+      s.goalWorldY = null;
+    }
+    s.crossedStopFlags = s.stopWorldYs.map(() => false);
+    s.reachedStops = 0;
     s.activePointerId = null;
     s.isPointerHeld = false;
     s.idleSeconds = 0;
@@ -519,12 +629,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     s.sideProps = createInitialSideProps(0, s.height);
     s.nextSidePropWorldY = s.height + 360;
 
-    if (s.goalWorldY !== null) {
-      const meters = Math.ceil(s.goalWorldY / APP_DATA.roadEvents.pixelsPerMeter);
-      callbacksRef.current.onGoalDistanceChange({ meters, progress: 0 });
-    } else {
-      callbacksRef.current.onGoalDistanceChange(null);
-    }
+    callbacksRef.current.onGoalDistanceChange(buildGoalHudInfo());
     callbacksRef.current.onSignalChange(null);
     callbacksRef.current.onForkHintChange(null);
     callbacksRef.current.onTouchStateChange(false, true);
@@ -614,8 +719,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       const s = stateRef.current;
       if (s.goalTriggered) return;
 
-      // ゴール地点の すぐ手前〜奥には 障害物・りんごを 置かない
-      if (s.goalWorldY !== null && worldY > s.goalWorldY - 140) return;
+      // 経由地点・ゴール地点の すぐ手前〜奥には 障害物・りんごを 置かない
+      const nearAnyStop = s.stopWorldYs.some(
+        (sy, i) =>
+          worldY > sy - 140 &&
+          (i === s.stopWorldYs.length - 1 ? true : worldY < sy + 320)
+      );
+      if (nearAnyStop) return;
 
       // 停止線の まわりには 障害物を 置かずに スッキリ 止まれるようにする
       const nearSignal = s.signals.some(
@@ -629,7 +739,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       );
       if (nearForkBillboard) return;
 
-      const sample = getRoadSampleAtWorldY(s.segments, worldY, geo, s.goalWorldY);
+      const cpYs = s.stopWorldYs.slice(0, -1);
+      const sample = getRoadSampleAtWorldY(s.segments, worldY, geo, s.goalWorldY, cpYs);
       const density = getObstacleDensityById(obstacleDensityRef.current);
 
       // 1しゃせん区間（スタート直後 / ゴール直前）は 安全に りんごを まんなかに 置く
@@ -720,7 +831,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         });
       }
 
-      // かそくたいる（ふむと 0.5びょう 2ばいすぴーど！障害物と かぶらない レーンに おく）
+      // かそくたいる（ふむと 2びょう 2ばいすぴーど！障害物と かぶらない レーンに おく）
       if (worldY - s.lastBoostWorldY >= 920 && Math.random() < 0.28) {
         const boostCandidates = candidates.filter((l) => l !== obstacleLane);
         const boostLane = boostCandidates[Math.floor(Math.random() * boostCandidates.length)];
@@ -779,9 +890,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         const accelerating =
           (playerHoldingAccel || isBoosting) && !s.goalTriggered && s.signalForcedHoldTimer <= 0;
 
+        const gameSpeed = getGameSpeedById(gameSpeedIdRef.current);
+        const speedMul = gameSpeed.multiplier;
         const baseMaxSpeed =
           APP_DATA.road.baseScrollSpeed *
           vehicle.speedMultiplier *
+          speedMul *
           (s.slowTimer > 0 ? 0.44 : 1.0);
         const maxSpeed = isBoosting
           ? baseMaxSpeed * APP_DATA.roadEvents.boostSpeedMultiplier
@@ -792,7 +906,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           s.speed = maxSpeed;
           s.idleSeconds = 0;
         } else if (accelerating) {
-          s.speed = Math.min(maxSpeed, s.speed + APP_DATA.road.accelRate * dt);
+          s.speed = Math.min(
+            maxSpeed,
+            s.speed + APP_DATA.road.accelRate * Math.max(0.75, speedMul) * dt
+          );
           s.idleSeconds = 0;
           if (s.hintVisible) {
             s.hintVisible = false;
@@ -851,19 +968,28 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                   color: '#b8ff9e',
                 });
               } else {
-                // 反対の道へ すすんだら まわりみち！（ゴール距離をのばして 道もなめらかに延長）
+                // 反対の道へ すすんだら まわりみち！（残りの経由地点・ゴールをすべて延ばし、先の道を再生成）
                 const extra = APP_DATA.roadEvents.detourDistancePx;
-                s.goalWorldY += extra;
-                const lastSeg = s.segments[s.segments.length - 1];
-                if (lastSeg && lastSeg.kind === 'straight') {
-                  lastSeg.endY = Math.max(lastSeg.endY, s.goalWorldY + 1400);
-                  s.segmentCursorY = Math.max(s.segmentCursorY, lastSeg.endY);
+                for (let si = s.reachedStops; si < s.stopWorldYs.length; si++) {
+                  s.stopWorldYs[si] += extra;
                 }
-                const remainPx = Math.max(0, s.goalWorldY - s.scrollDistance);
-                const meters = Math.ceil(remainPx / APP_DATA.roadEvents.pixelsPerMeter);
-                const progress = Math.max(0, Math.min(1, s.scrollDistance / s.goalWorldY));
-                s.lastGoalKey = `${meters}:${Math.round(progress * 50)}`;
-                callbacksRef.current.onGoalDistanceChange({ meters, progress });
+                if (s.stopWorldYs.length > 0) {
+                  s.goalWorldY = s.stopWorldYs[s.stopWorldYs.length - 1];
+                }
+                const keepEnd = seg.endY + 300;
+                s.segments = s.segments.filter((other) => other.startY < keepEnd);
+                s.signals = s.signals.filter((sig) => sig.stopLineWorldY <= keepEnd);
+                const lastKept = s.segments[s.segments.length - 1];
+                if (lastKept) {
+                  s.segmentCursorY = lastKept.endY;
+                }
+                ensureTrackSegments();
+
+                const hudInfo = buildGoalHudInfo();
+                if (hudInfo) {
+                  s.lastGoalKey = `${hudInfo.meters}:${Math.round(hudInfo.progress * 50)}:${hudInfo.reachedCount}`;
+                  callbacksRef.current.onGoalDistanceChange(hudInfo);
+                }
 
                 soundManager.playBump();
                 spawnBurst(carXNow, geo.vehicleY - 24, '#ffd97a', 10, false);
@@ -884,7 +1010,14 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         }
 
         // 現在の道路状態（まがりみち・わかれみち・1しゃせん）を取得
-        const currentSample = getRoadSampleAtWorldY(s.segments, s.scrollDistance, geo, s.goalWorldY);
+        const activeCpYs = s.stopWorldYs.slice(0, -1);
+        const currentSample = getRoadSampleAtWorldY(
+          s.segments,
+          s.scrollDistance,
+          geo,
+          s.goalWorldY,
+          activeCpYs
+        );
         const carHalfPx = geo.vehicleW * 0.48;
         const shoulderPad = 10;
 
@@ -920,7 +1053,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
         // エンジンおん こうしん
         soundManager.updateEngine(
-          s.speed / (APP_DATA.road.baseScrollSpeed * vehicle.speedMultiplier),
+          s.speed / (APP_DATA.road.baseScrollSpeed * vehicle.speedMultiplier * speedMul),
           vehicle.engineBaseHz,
           accelerating && s.speed > 10
         );
@@ -1037,32 +1170,79 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           callbacksRef.current.onForkHintChange(hudForkHint);
         }
 
-        // きょりベースの ゴール 判定（ゴール地点の建物とテープが 画面外から 近づいてくる！）
+        // きょりベースの 経由地点・ゴール 判定（各ゴール地点の建物とテープが 画面外から 近づいてくる！）
         if (s.goalWorldY !== null && !s.goalTriggered) {
-          const remainPx = Math.max(0, s.goalWorldY - s.scrollDistance);
-          const meters = Math.ceil(remainPx / APP_DATA.roadEvents.pixelsPerMeter);
-          const progress = Math.max(0, Math.min(1, s.scrollDistance / s.goalWorldY));
-          const goalKey = `${Math.round(progress * 200)}`;
-          if (goalKey !== s.lastGoalKey) {
-            s.lastGoalKey = goalKey;
-            callbacksRef.current.onGoalDistanceChange({ meters, progress });
+          const hudInfo = buildGoalHudInfo();
+          if (hudInfo) {
+            const goalKey = `${Math.round(hudInfo.progress * 200)}:${hudInfo.reachedCount}`;
+            if (goalKey !== s.lastGoalKey) {
+              s.lastGoalKey = goalKey;
+              callbacksRef.current.onGoalDistanceChange(hudInfo);
+            }
           }
 
-          if (s.scrollDistance >= s.goalWorldY) {
-            s.goalTriggered = true;
-            soundManager.stopEngine();
-            soundManager.playGoal();
-            callbacksRef.current.onSignalChange(null);
-            callbacksRef.current.onForkHintChange(null);
-            callbacksRef.current.onGoalDistanceChange({ meters: 0, progress: 1 });
+          const rt = routeRef.current;
+          while (
+            s.reachedStops < s.stopWorldYs.length &&
+            s.scrollDistance >= s.stopWorldYs[s.reachedStops]
+          ) {
+            const stopIdx = s.reachedStops;
+            s.crossedStopFlags[stopIdx] = true;
+            s.reachedStops = stopIdx + 1;
+            const reachedLocId = rt[stopIdx + 1] ?? rt[rt.length - 1];
             const carX = currentSample.centerX + (s.playerXRatio - 0.5) * geo.roadWidth;
-            spawnBurst(carX, geo.vehicleY - 36, '#ffd84a', 18, true);
-            spawnBurst(carX - 42, geo.vehicleY - 12, '#ff7864', 10, true);
-            spawnBurst(carX + 42, geo.vehicleY - 12, '#6be07d', 10, true);
-            goalTimeoutRef.current = window.setTimeout(() => {
-              goalTimeoutRef.current = null;
-              callbacksRef.current.onGoalReached(stateRef.current.score);
-            }, 920);
+
+            if (stopIdx < s.stopWorldYs.length - 1) {
+              // 途中の ゴール！止まらずに そのまま 次の目的地へ しゅっぱつ！
+              const nextLocId = rt[stopIdx + 2] ?? null;
+              soundManager.playGoal();
+              spawnBurst(carX, geo.vehicleY - 34, '#ffd84a', 14, true);
+              spawnBurst(carX - 36, geo.vehicleY - 12, '#6be07d', 8, true);
+              spawnBurst(carX + 36, geo.vehicleY - 12, '#ff7864', 8, true);
+              s.floatingTexts.push({
+                x: carX,
+                y: geo.vehicleY - geo.vehicleH * 0.72,
+                text: `${getLocationById(reachedLocId).label}${APP_DATA.text.arrivedSuffix}`,
+                life: 1.5,
+                maxLife: 1.5,
+                color: '#fff28a',
+              });
+              callbacksRef.current.onCheckpointReached(
+                stopIdx + 1,
+                reachedLocId,
+                nextLocId,
+                s.stopWorldYs.length
+              );
+              const updatedInfo = buildGoalHudInfo();
+              if (updatedInfo) {
+                s.lastGoalKey = `${Math.round(updatedInfo.progress * 200)}:${updatedInfo.reachedCount}`;
+                callbacksRef.current.onGoalDistanceChange(updatedInfo);
+              }
+            } else {
+              // さいごの ゴール！
+              s.goalTriggered = true;
+              soundManager.stopEngine();
+              soundManager.playGoal();
+              callbacksRef.current.onSignalChange(null);
+              callbacksRef.current.onForkHintChange(null);
+              const finalInfo = buildGoalHudInfo();
+              if (finalInfo) {
+                callbacksRef.current.onGoalDistanceChange({
+                  ...finalInfo,
+                  meters: 0,
+                  progress: 1,
+                  reachedCount: s.stopWorldYs.length,
+                });
+              }
+              spawnBurst(carX, geo.vehicleY - 36, '#ffd84a', 18, true);
+              spawnBurst(carX - 42, geo.vehicleY - 12, '#ff7864', 10, true);
+              spawnBurst(carX + 42, geo.vehicleY - 12, '#6be07d', 10, true);
+              goalTimeoutRef.current = window.setTimeout(() => {
+                goalTimeoutRef.current = null;
+                callbacksRef.current.onGoalReached(stateRef.current.score);
+              }, 920);
+              break;
+            }
           }
         }
 
@@ -1126,7 +1306,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             s.segments,
             s.scrollDistance,
             geo,
-            s.goalWorldY
+            s.goalWorldY,
+            activeCpYs
           );
           const dx = Math.abs(ex - playerPxX);
           const dy = Math.abs(ey - playerPxY);
@@ -1174,6 +1355,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               s.speed =
                 APP_DATA.road.baseScrollSpeed *
                 vehicle.speedMultiplier *
+                speedMul *
                 APP_DATA.roadEvents.boostSpeedMultiplier;
               soundManager.playBoost();
               spawnBurst(playerPxX, playerPxY, '#3ee6ff', 18, true);
@@ -1246,24 +1428,34 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
       const drawSegments = currentMode === 'title' ? [] : s.segments;
       const drawGoalY = currentMode === 'title' ? null : s.goalWorldY;
-      drawGrassAndRoad(ctx, geo, drawSegments, s.scrollDistance, s.time, drawGoalY);
+      const drawCpYs = currentMode === 'title' ? [] : s.stopWorldYs.slice(0, -1);
+      drawGrassAndRoad(ctx, geo, drawSegments, s.scrollDistance, s.time, drawGoalY, drawCpYs);
 
       // わきの き・おはな
       s.sideProps.forEach((prop) => {
-        drawSideProp(ctx, geo, drawSegments, s.scrollDistance, prop, s.time, drawGoalY);
+        drawSideProp(ctx, geo, drawSegments, s.scrollDistance, prop, s.time, drawGoalY, drawCpYs);
       });
 
       if (currentMode !== 'title') {
+        const rt = routeRef.current;
+        const startLocId = rt[0] ?? 'kindergarten';
+
         // スタート地点：左右どちらにも テーマに合った 建物・あそび場・駐車場などを配置！
         const startWorldY = 180;
         const startSy = worldYToScreenY(startWorldY, s.scrollDistance, geo);
         if (startSy > -260 && startSy < geo.height + 260) {
-          const startSample = getRoadSampleAtWorldY(s.segments, startWorldY, geo, s.goalWorldY);
+          const startSample = getRoadSampleAtWorldY(
+            s.segments,
+            startWorldY,
+            geo,
+            s.goalWorldY,
+            drawCpYs
+          );
           const roadLeftEdge = startSample.centerX - startSample.outerHalfWidth;
           const roadRightEdge = startSample.centerX + startSample.outerHalfWidth;
           drawLocationLandmark(
             ctx,
-            startLocationIdRef.current,
+            startLocId,
             roadLeftEdge,
             'left',
             startSy,
@@ -1273,7 +1465,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           );
           drawLocationLandmark(
             ctx,
-            startLocationIdRef.current,
+            startLocId,
             roadRightEdge,
             'right',
             startSy,
@@ -1283,41 +1475,43 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           );
         }
 
-        // ゴール地点：左右どちらにも テーマに合った 建物・風景を配置（画面外から近づく！）
-        if (s.goalWorldY !== null) {
-          const goalLandmarkWorldY = s.goalWorldY + 130;
-          const goalLandmarkSy = worldYToScreenY(goalLandmarkWorldY, s.scrollDistance, geo);
-          if (goalLandmarkSy > -260 && goalLandmarkSy < geo.height + 260) {
-            const goalSample = getRoadSampleAtWorldY(
+        // 各もくてきち（経由地点 & さいごのゴール）：左右に テーマに合った 建物・風景を配置！
+        s.stopWorldYs.forEach((stopY, stopIdx) => {
+          const locId = rt[stopIdx + 1] ?? rt[rt.length - 1];
+          const landmarkWorldY = stopY + 130;
+          const landmarkSy = worldYToScreenY(landmarkWorldY, s.scrollDistance, geo);
+          if (landmarkSy > -260 && landmarkSy < geo.height + 260) {
+            const stopSample = getRoadSampleAtWorldY(
               s.segments,
-              goalLandmarkWorldY,
+              landmarkWorldY,
               geo,
-              s.goalWorldY
+              s.goalWorldY,
+              drawCpYs
             );
-            const roadLeftEdge = goalSample.centerX - goalSample.outerHalfWidth;
-            const roadRightEdge = goalSample.centerX + goalSample.outerHalfWidth;
+            const roadLeftEdge = stopSample.centerX - stopSample.outerHalfWidth;
+            const roadRightEdge = stopSample.centerX + stopSample.outerHalfWidth;
             drawLocationLandmark(
               ctx,
-              goalLocationIdRef.current,
+              locId,
               roadLeftEdge,
               'left',
-              goalLandmarkSy,
+              landmarkSy,
               roadLeftEdge,
               'companion',
               s.time
             );
             drawLocationLandmark(
               ctx,
-              goalLocationIdRef.current,
+              locId,
               roadRightEdge,
               'right',
-              goalLandmarkSy,
+              landmarkSy,
               geo.width - roadRightEdge,
               'main',
               s.time
             );
           }
-        }
+        });
 
         // 分かれ道：路面の やじるし ＋ 左右それぞれの 道路上に 大胆に 表示する おおきな イラスト付き かんばん！
         s.segments.forEach((seg) => {
@@ -1325,7 +1519,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           const arrowWorldY = seg.startY + 46;
           const arrowSy = worldYToScreenY(arrowWorldY, s.scrollDistance, geo);
           if (arrowSy > -90 && arrowSy < geo.height + 90) {
-            const sample = getRoadSampleAtWorldY(s.segments, arrowWorldY, geo, s.goalWorldY);
+            const sample = getRoadSampleAtWorldY(
+              s.segments,
+              arrowWorldY,
+              geo,
+              s.goalWorldY,
+              drawCpYs
+            );
             drawForkSign(ctx, sample.centerX, arrowSy);
           }
 
@@ -1372,19 +1572,32 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         s.signals.forEach((sig) => {
           const sy = worldYToScreenY(sig.stopLineWorldY, s.scrollDistance, geo);
           if (sy > -90 && sy < geo.height + 90) {
-            const sample = getRoadSampleAtWorldY(s.segments, sig.stopLineWorldY, geo, s.goalWorldY);
+            const sample = getRoadSampleAtWorldY(
+              s.segments,
+              sig.stopLineWorldY,
+              geo,
+              s.goalWorldY,
+              drawCpYs
+            );
             drawStopLine(ctx, sample.centerX, sample.outerHalfWidth * 2, sy, sig.phase, s.time);
           }
         });
 
-        // ごーるてーぷ（1しゃせん道路の幅にぴったり・周りの景色と一緒に近づく！）
-        if (s.goalWorldY !== null) {
-          const gy = worldYToScreenY(s.goalWorldY, s.scrollDistance, geo);
+        // ごーるてーぷ（各もくてきちの 1しゃせん道路の幅にぴったり・通過したら消える！）
+        s.stopWorldYs.forEach((stopY, stopIdx) => {
+          if (s.crossedStopFlags[stopIdx]) return;
+          const gy = worldYToScreenY(stopY, s.scrollDistance, geo);
           if (gy > -60 && gy < geo.height + 60) {
-            const sample = getRoadSampleAtWorldY(s.segments, s.goalWorldY, geo, s.goalWorldY);
+            const sample = getRoadSampleAtWorldY(
+              s.segments,
+              stopY,
+              geo,
+              s.goalWorldY,
+              drawCpYs
+            );
             drawGoalTape(ctx, sample.centerX, sample.outerHalfWidth * 2, gy);
           }
-        }
+        });
 
         // かそくたいる（くるまの 下の 路面に ぴったり 表示）
         s.entities.forEach((ent) => {
@@ -1394,7 +1607,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             s.segments,
             s.scrollDistance,
             geo,
-            s.goalWorldY
+            s.goalWorldY,
+            drawCpYs
           );
           if (ey < -120 || ey > geo.height + 120) return;
           drawBoostPad(
@@ -1416,7 +1630,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             s.segments,
             s.scrollDistance,
             geo,
-            s.goalWorldY
+            s.goalWorldY,
+            drawCpYs
           );
           if (ey < -100 || ey > geo.height + 100) return;
 
@@ -1440,11 +1655,20 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
 
       // くるま 描画
-      const carSample = getRoadSampleAtWorldY(drawSegments, s.scrollDistance, geo, drawGoalY);
+      const carSample = getRoadSampleAtWorldY(
+        drawSegments,
+        s.scrollDistance,
+        geo,
+        drawGoalY,
+        drawCpYs
+      );
       const carX = carSample.centerX + (s.playerXRatio - 0.5) * geo.roadWidth;
       const idleBounce = s.speed < 20 ? Math.sin(s.time * 5.2) * 1.4 : 0;
       const speedRatio =
-        s.speed / (APP_DATA.road.baseScrollSpeed * vehicle.speedMultiplier);
+        s.speed /
+        (APP_DATA.road.baseScrollSpeed *
+          vehicle.speedMultiplier *
+          getGameSpeedById(gameSpeedIdRef.current).multiplier);
 
       drawPlayerVehicle(
         ctx,
@@ -1467,7 +1691,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           const gantryWorldY = sig.stopLineWorldY + 62;
           const sy = worldYToScreenY(gantryWorldY, s.scrollDistance, geo);
           if (sy > -120 && sy < geo.height + 120) {
-            const sample = getRoadSampleAtWorldY(s.segments, gantryWorldY, geo, s.goalWorldY);
+            const sample = getRoadSampleAtWorldY(
+              s.segments,
+              gantryWorldY,
+              geo,
+              s.goalWorldY,
+              drawCpYs
+            );
             drawTrafficLightGantry(
               ctx,
               sample.centerX,

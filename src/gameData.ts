@@ -8,6 +8,8 @@
 export type VehicleId = 'sedan' | 'bike' | 'bus' | 'sports';
 export type ColorId = 'red' | 'blue' | 'yellow' | 'green';
 export type CourseLengthId = 'short' | 'normal' | 'endless';
+export type DestinationCount = 1 | 3 | 5;
+export type GameSpeedId = 'slow' | 'normal' | 'fast';
 export type ObstacleDensityId = 'normal' | 'few' | 'none';
 export type ObstacleKind = 'cone' | 'rock';
 export type ItemKind = 'apple' | 'goldenApple';
@@ -81,6 +83,17 @@ export interface ObstacleDensityConfig {
 export interface SignalOptionConfig {
   enabled: boolean;
   label: string;
+}
+
+export interface DestinationCountOptionConfig {
+  count: DestinationCount;
+  label: string;
+}
+
+export interface GameSpeedConfig {
+  id: GameSpeedId;
+  label: string;
+  multiplier: number;
 }
 
 export interface ItemConfig {
@@ -330,6 +343,20 @@ export const APP_DATA = {
     },
   ] as CourseConfig[],
 
+  /** もくてきちの かず（デフォルトは 3こ） */
+  destinationCountOptions: [
+    { count: 1, label: '1こ' },
+    { count: 3, label: '3こ' },
+    { count: 5, label: '5こ' },
+  ] as DestinationCountOptionConfig[],
+
+  /** げーむの はやさ（デフォルトは ゆっくり = 0.5ばい） */
+  gameSpeedOptions: [
+    { id: 'slow', label: 'ゆっくり', multiplier: 0.5 },
+    { id: 'normal', label: 'ふつう', multiplier: 1.0 },
+    { id: 'fast', label: 'はやい', multiplier: 1.5 },
+  ] as GameSpeedConfig[],
+
   /** ひろう あいてむ（りんご） */
   items: [
     {
@@ -381,8 +408,10 @@ export const APP_DATA = {
     stopWaitSeconds: 1.75,
     greenBannerSeconds: 1.35,
     detourDistancePx: 2200,
-    boostDurationSeconds: 3.0,
+    boostDurationSeconds: 2.0,
     boostSpeedMultiplier: 2.0,
+    forkIntervalSeconds: 10,
+    checkpointOneLaneAfterPx: 340,
   },
 
   /** ぱれっと（えんぴつ・えほんふうの あたたかい いろあい） */
@@ -415,7 +444,9 @@ export const APP_DATA = {
     pickColor: 'いろを えらぼう',
     pickObstacle: 'しょうがいぶつ',
     pickSignal: 'しんごう',
-    pickCourse: 'はしる ながさ',
+    pickCourse: 'ちてんかんの ながさ',
+    pickDestinationCount: 'もくてきちの かず',
+    pickGameSpeed: 'スピード',
     detailSettingsTitle: 'こまかい せってい',
     startButton: 'しゅっぱつ！',
     appleLabel: 'りんご',
@@ -465,6 +496,10 @@ export const APP_DATA = {
     installGuideOtherText:
       'ブラウザの メニューから「アプリをインストール」または「ホーム画面に ついか」を えらんでね。',
     installGuideClose: 'とじる',
+    checkpointSuffix: 'かいめ ゴール！',
+    nextStopPrefix: 'つぎは ',
+    routeHeading: 'とおった ところ',
+    destinationCountUnit: 'こ',
   },
 
   /** どうろ・すぽーん ぱらめーた */
@@ -499,6 +534,10 @@ export function getCourseById(id: CourseLengthId): CourseConfig {
   return APP_DATA.courses.find((c) => c.id === id) ?? APP_DATA.courses[0];
 }
 
+export function getGameSpeedById(id: GameSpeedId): GameSpeedConfig {
+  return APP_DATA.gameSpeedOptions.find((s) => s.id === id) ?? APP_DATA.gameSpeedOptions[0];
+}
+
 export function getObstacleDensityById(id: ObstacleDensityId): ObstacleDensityConfig {
   return (
     APP_DATA.obstacleDensities.find((d) => d.id === id) ?? APP_DATA.obstacleDensities[0]
@@ -516,4 +555,22 @@ export function pickRandomDestination(excludeId?: LocationId): LocationId {
     : APP_DATA.locations;
   const chosen = pool[Math.floor(Math.random() * pool.length)] ?? APP_DATA.locations[0];
   return chosen.id;
+}
+
+/** スタート + count 個のもくてきちから成る ランダムなルートを 生成（かぶりなし） */
+export function pickRandomRoute(
+  count: DestinationCount,
+  startId?: LocationId
+): LocationId[] {
+  const route: LocationId[] = [startId ?? pickRandomDestination()];
+  for (let i = 0; i < count; i++) {
+    const unused = APP_DATA.locations.filter((l) => !route.includes(l.id));
+    const pool =
+      unused.length > 0
+        ? unused
+        : APP_DATA.locations.filter((l) => l.id !== route[route.length - 1]);
+    const chosen = pool[Math.floor(Math.random() * pool.length)] ?? APP_DATA.locations[0];
+    route.push(chosen.id);
+  }
+  return route;
 }

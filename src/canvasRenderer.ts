@@ -303,7 +303,8 @@ export function getRoadSampleAtWorldY(
   segments: RoadSegment[],
   worldY: number,
   geo: RoadGeometry,
-  goalWorldY: number | null = null
+  goalWorldY: number | null = null,
+  checkpointWorldYs: number[] = []
 ): RoadSample {
   let offsetX = 0;
   let slope = 0;
@@ -358,6 +359,24 @@ export function getRoadSampleAtWorldY(
       } else if (worldY > goalTransStart) {
         const goalBlend = 1 - easeCosine((worldY - goalTransStart) / transLen);
         laneBlend = Math.min(laneBlend, goalBlend);
+      }
+    }
+
+    // 途中の経由地点（1回目・2回目などのゴール）でも 1しゃせんへ絞ってから また3しゃせんへ広げる
+    for (let i = 0; i < checkpointWorldYs.length; i++) {
+      const cpY = checkpointWorldYs[i];
+      const flatStart = cpY - APP_DATA.road.goalOneLaneLead;
+      const transInStart = flatStart - transLen;
+      const flatEnd = cpY + APP_DATA.roadEvents.checkpointOneLaneAfterPx;
+      const transOutEnd = flatEnd + transLen;
+      if (worldY >= flatStart && worldY <= flatEnd) {
+        laneBlend = 0;
+      } else if (worldY > transInStart && worldY < flatStart) {
+        const cpBlend = 1 - easeCosine((worldY - transInStart) / transLen);
+        laneBlend = Math.min(laneBlend, cpBlend);
+      } else if (worldY > flatEnd && worldY < transOutEnd) {
+        const cpBlend = easeCosine((worldY - flatEnd) / transLen);
+        laneBlend = Math.min(laneBlend, cpBlend);
       }
     }
   }
@@ -437,9 +456,10 @@ export function getEntityScreenPos(
   segments: RoadSegment[],
   scrollDistance: number,
   geo: RoadGeometry,
-  goalWorldY: number | null = null
+  goalWorldY: number | null = null,
+  checkpointWorldYs: number[] = []
 ): { x: number; y: number; sample: RoadSample } {
-  const sample = getRoadSampleAtWorldY(segments, ent.worldY, geo, goalWorldY);
+  const sample = getRoadSampleAtWorldY(segments, ent.worldY, geo, goalWorldY, checkpointWorldYs);
   const y = worldYToScreenY(ent.worldY, scrollDistance, geo);
   let x: number;
   if (
@@ -487,7 +507,8 @@ export function drawGrassAndRoad(
   segments: RoadSegment[],
   scrollDistance: number,
   time = 0,
-  goalWorldY: number | null = null
+  goalWorldY: number | null = null,
+  checkpointWorldYs: number[] = []
 ) {
   const { width, height, roadWidth } = geo;
   const t = APP_DATA.theme;
@@ -514,7 +535,11 @@ export function drawGrassAndRoad(
   const samples: { y: number; worldY: number; s: RoadSample }[] = [];
   for (let y = -step * 2; y <= height + step * 2; y += step) {
     const worldY = scrollDistance + (geo.vehicleY - y);
-    samples.push({ y, worldY, s: getRoadSampleAtWorldY(segments, worldY, geo, goalWorldY) });
+    samples.push({
+      y,
+      worldY,
+      s: getRoadSampleAtWorldY(segments, worldY, geo, goalWorldY, checkpointWorldYs),
+    });
   }
 
   // ちいさな くさの け（海・高架区間およびスタート・ゴール建物エリアでは非表示）
@@ -527,12 +552,15 @@ export function drawGrassAndRoad(
   for (let wy = tuftWorldStart; wy <= tuftWorldEnd; wy += tuftStep) {
     const sy = worldYToScreenY(wy, scrollDistance, geo);
     if (sy < -30 || sy > height + 30) continue;
-    const s = getRoadSampleAtWorldY(segments, wy, geo, goalWorldY);
+    const s = getRoadSampleAtWorldY(segments, wy, geo, goalWorldY, checkpointWorldYs);
     if (s.bridgeAmount > 0.25 || s.overpassAmount > 0.25) continue;
     const hideForStart = segments.length > 0 && wy > -120 && wy < 460;
     const hideForGoal =
       segments.length > 0 && goalWorldY !== null && wy > goalWorldY - 140 && wy < goalWorldY + 420;
-    if (hideForStart || hideForGoal) continue;
+    const hideForCheckpoint =
+      segments.length > 0 &&
+      checkpointWorldYs.some((cpY) => wy > cpY - 140 && wy < cpY + 420);
+    if (hideForStart || hideForGoal || hideForCheckpoint) continue;
     const outerHalf = getRoadOuterHalfWidth(s, geo) + soilW + 22;
     const rowIdx = Math.round(wy / tuftStep);
     for (let i = 0; i < 4; i++) {
@@ -748,7 +776,7 @@ export function drawGrassAndRoad(
   const speckEnd = scrollDistance + height + speckStep;
   for (let wy = speckStart; wy <= speckEnd; wy += speckStep) {
     const rowIdx = Math.round(wy / speckStep);
-    const s = getRoadSampleAtWorldY(segments, wy, geo, goalWorldY);
+    const s = getRoadSampleAtWorldY(segments, wy, geo, goalWorldY, checkpointWorldYs);
     if (s.forkLeftCenterX !== undefined && s.forkIslandAmount > 0) continue;
     const syBase = worldYToScreenY(wy, scrollDistance, geo);
     for (let k = 0; k < 5; k++) {
@@ -869,12 +897,18 @@ export function drawGrassAndRoad(
 
   ctx.lineCap = 'round';
   for (let wy = dashStartWorld; wy <= dashEndWorld; wy += period) {
-    const sMid = getRoadSampleAtWorldY(segments, wy + dashLen / 2, geo, goalWorldY);
+    const sMid = getRoadSampleAtWorldY(
+      segments,
+      wy + dashLen / 2,
+      geo,
+      goalWorldY,
+      checkpointWorldYs
+    );
     if (sMid.forkAmount > 0.08) continue;
     const y1 = worldYToScreenY(wy, scrollDistance, geo);
     const y2 = worldYToScreenY(wy + dashLen, scrollDistance, geo);
-    const s1 = getRoadSampleAtWorldY(segments, wy, geo, goalWorldY);
-    const s2 = getRoadSampleAtWorldY(segments, wy + dashLen, geo, goalWorldY);
+    const s1 = getRoadSampleAtWorldY(segments, wy, geo, goalWorldY, checkpointWorldYs);
+    const s2 = getRoadSampleAtWorldY(segments, wy + dashLen, geo, goalWorldY, checkpointWorldYs);
 
     const laneFade = Math.max(0, Math.min(1, (sMid.laneBlend - 0.32) / 0.45));
     const forkFade = 1 - sMid.forkAmount / 0.08;
@@ -1323,14 +1357,22 @@ export function drawSideProp(
   scrollDistance: number,
   prop: SideProp,
   time: number,
-  goalWorldY: number | null = null
+  goalWorldY: number | null = null,
+  checkpointWorldYs: number[] = []
 ) {
   const y = worldYToScreenY(prop.worldY, scrollDistance, geo);
   if (y < -120 || y > geo.height + 120) return;
-  // スタート地点・ゴール地点の 左右どちらの建物エリアにも 木・花を重ねない
+  // スタート地点・ゴール地点・経由地点の 左右どちらの建物エリアにも 木・花を重ねない
   if (segments.length > 0) {
     if (prop.worldY > -120 && prop.worldY < 470) return;
     if (goalWorldY !== null && prop.worldY > goalWorldY - 140 && prop.worldY < goalWorldY + 430) {
+      return;
+    }
+    if (
+      checkpointWorldYs.some(
+        (cpY) => prop.worldY > cpY - 140 && prop.worldY < cpY + 430
+      )
+    ) {
       return;
     }
     // 分かれ道の イラスト看板の すぐ後ろに 木をかぶせない
@@ -1342,7 +1384,7 @@ export function drawSideProp(
     );
     if (nearForkSign) return;
   }
-  const s = getRoadSampleAtWorldY(segments, prop.worldY, geo, goalWorldY);
+  const s = getRoadSampleAtWorldY(segments, prop.worldY, geo, goalWorldY, checkpointWorldYs);
   // 海の橋や高架道路の上には 木や花を 描かない
   if (s.bridgeAmount > 0.15 || s.overpassAmount > 0.15) return;
   const outerHalf = getRoadOuterHalfWidth(s, geo);
