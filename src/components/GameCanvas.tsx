@@ -81,6 +81,7 @@ interface GameCanvasProps {
   colorId: ColorId;
   obstacleDensity: ObstacleDensityId;
   signalsEnabled: boolean;
+  autoDriveEnabled: boolean;
   courseLengthId: CourseLengthId;
   gameSpeedId: GameSpeedId;
   route: LocationId[];
@@ -172,6 +173,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   colorId,
   obstacleDensity,
   signalsEnabled,
+  autoDriveEnabled,
   courseLengthId,
   gameSpeedId,
   route,
@@ -192,6 +194,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   const colorIdRef = useRef<ColorId>(colorId);
   const obstacleDensityRef = useRef<ObstacleDensityId>(obstacleDensity);
   const signalsEnabledRef = useRef<boolean>(signalsEnabled);
+  const autoDriveEnabledRef = useRef<boolean>(autoDriveEnabled);
   const courseLengthIdRef = useRef<CourseLengthId>(courseLengthId);
   const gameSpeedIdRef = useRef<GameSpeedId>(gameSpeedId);
   const routeRef = useRef<LocationId[]>(route);
@@ -240,6 +243,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       callbacksRef.current.onSignalChange(null);
     }
   }, [signalsEnabled]);
+
+  useEffect(() => {
+    autoDriveEnabledRef.current = autoDriveEnabled;
+  }, [autoDriveEnabled]);
 
   useEffect(() => {
     courseLengthIdRef.current = courseLengthId;
@@ -930,6 +937,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         s.playerXRatio = 0.5 + Math.sin(s.time * 0.9) * 0.08;
         s.tiltAngle = Math.cos(s.time * 0.9) * 0.05;
       } else if (currentMode === 'playing') {
+        const autoDrive = autoDriveEnabledRef.current;
         const keyAccel = s.keys.up || s.keys.left || s.keys.right;
         const playerHoldingAccel = s.isPointerHeld || keyAccel;
 
@@ -941,10 +949,40 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           s.boostTimer = Math.max(0, s.boostTimer - dt);
         }
 
+        // じどうではしる が オンのときは、あかしんごう の ていしせん てまえで やさしく とまって あおを まつ
+        const evDrive = APP_DATA.roadEvents;
+        const activeSigForDrive = autoDrive
+          ? s.signals.find((sig) => !sig.resolved)
+          : undefined;
+        let autoBrakeForSignal = false;
+        if (autoDrive && activeSigForDrive) {
+          const distToStop = activeSigForDrive.stopLineWorldY - s.scrollDistance;
+          const brakeDist = (s.speed * s.speed) / (2 * APP_DATA.road.decelRate) + 40;
+          const stopTriggerDist = Math.max(evDrive.stopZoneMaxPx * 0.72, brakeDist);
+          if (
+            activeSigForDrive.phase === 'stopped_good' ||
+            activeSigForDrive.phase === 'passed_red'
+          ) {
+            autoBrakeForSignal = true;
+          } else if (
+            activeSigForDrive.phase === 'red' &&
+            distToStop >= evDrive.stopZoneMinPx &&
+            distToStop <= stopTriggerDist
+          ) {
+            autoBrakeForSignal = true;
+          }
+        }
+
         const isBoosting =
-          s.boostTimer > 0 && !s.goalTriggered && s.signalForcedHoldTimer <= 0;
+          s.boostTimer > 0 &&
+          !autoBrakeForSignal &&
+          !s.goalTriggered &&
+          s.signalForcedHoldTimer <= 0;
         const accelerating =
-          (playerHoldingAccel || isBoosting) && !s.goalTriggered && s.signalForcedHoldTimer <= 0;
+          (playerHoldingAccel || autoDrive || isBoosting) &&
+          !autoBrakeForSignal &&
+          !s.goalTriggered &&
+          s.signalForcedHoldTimer <= 0;
 
         const gameSpeed = getGameSpeedById(gameSpeedIdRef.current);
         const speedMul = gameSpeed.multiplier;
@@ -1135,7 +1173,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
               distPx >= ev.stopZoneMinPx &&
               distPx <= ev.stopZoneMaxPx &&
               s.speed < 48 &&
-              !playerHoldingAccel
+              (!playerHoldingAccel || autoBrakeForSignal)
             ) {
               activeSig.phase = 'stopped_good';
               activeSig.waitTimer = ev.stopWaitSeconds;

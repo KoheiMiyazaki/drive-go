@@ -13,6 +13,7 @@ export interface SaveData {
   selectedColorId: ColorId;
   obstacleDensity: ObstacleDensityId;
   signalsEnabled: boolean;
+  autoDriveEnabled: boolean;
   courseLengthId: CourseLengthId;
   destinationCount: DestinationCount;
   gameSpeedId: GameSpeedId;
@@ -29,6 +30,7 @@ const DEFAULT_SAVE: SaveData = {
   selectedColorId: 'red',
   obstacleDensity: 'none',
   signalsEnabled: false,
+  autoDriveEnabled: false,
   courseLengthId: 'normal',
   destinationCount: 3,
   gameSpeedId: 'slow',
@@ -85,6 +87,10 @@ export function loadSaveData(): SaveData {
         !resetAllV2 && typeof parsed.signalsEnabled === 'boolean'
           ? parsed.signalsEnabled
           : DEFAULT_SAVE.signalsEnabled,
+      autoDriveEnabled:
+        typeof parsed.autoDriveEnabled === 'boolean'
+          ? parsed.autoDriveEnabled
+          : DEFAULT_SAVE.autoDriveEnabled,
       courseLengthId:
         !resetCourseV3 && isValidCourseId(parsed.courseLengthId)
           ? parsed.courseLengthId

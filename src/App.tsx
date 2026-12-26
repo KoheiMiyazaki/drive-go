@@ -48,6 +48,9 @@ export function App() {
   const [signalsEnabled, setSignalsEnabled] = useState<boolean>(
     initialSave.signalsEnabled
   );
+  const [autoDriveEnabled, setAutoDriveEnabled] = useState<boolean>(
+    initialSave.autoDriveEnabled
+  );
   const [courseLengthId, setCourseLengthId] = useState<CourseLengthId>(
     initialSave.courseLengthId
   );
@@ -100,6 +103,7 @@ export function App() {
       selectedColorId: colorId,
       obstacleDensity,
       signalsEnabled,
+      autoDriveEnabled,
       courseLengthId,
       destinationCount,
       gameSpeedId,
@@ -113,6 +117,7 @@ export function App() {
     colorId,
     obstacleDensity,
     signalsEnabled,
+    autoDriveEnabled,
     courseLengthId,
     destinationCount,
     gameSpeedId,
@@ -143,6 +148,12 @@ export function App() {
     soundManager.unlock();
     soundManager.playTap();
     setSignalsEnabled(enabled);
+  }, []);
+
+  const handleSelectAutoDriveEnabled = useCallback((enabled: boolean) => {
+    soundManager.unlock();
+    soundManager.playTap();
+    setAutoDriveEnabled(enabled);
   }, []);
 
   const handleSelectCourse = useCallback((id: CourseLengthId) => {
@@ -354,6 +365,7 @@ export function App() {
         colorId={colorId}
         obstacleDensity={obstacleDensity}
         signalsEnabled={signalsEnabled}
+        autoDriveEnabled={autoDriveEnabled}
         courseLengthId={courseLengthId}
         gameSpeedId={gameSpeedId}
         route={route}
@@ -634,6 +646,33 @@ export function App() {
                           >
                             <span className="text-[13px] font-extrabold whitespace-nowrap leading-tight">
                               {spd.label}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+                  {/* じどうではしる（オフ / オン） */}
+                  <section className="flex flex-col gap-1.5">
+                    <p className="text-[14px] font-extrabold text-[#6b4d24]">
+                      {APP_DATA.text.pickAutoDrive}
+                    </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      {APP_DATA.autoDriveOptions.map((opt) => {
+                        const active = opt.enabled === autoDriveEnabled;
+                        return (
+                          <button
+                            key={opt.label}
+                            type="button"
+                            onClick={() => handleSelectAutoDriveEnabled(opt.enabled)}
+                            className={`storybook-btn rounded-2xl py-2 px-1.5 flex items-center justify-center cursor-pointer ${
+                              active
+                                ? 'bg-[#dff2c2] border-[2.5px] border-[#5f9640] text-[#2f541a]'
+                                : 'bg-[#fffdf6] border-2 border-[#d4ba8b] text-[#6b4d24]'
+                            }`}
+                          >
+                            <span className="text-[13px] font-extrabold whitespace-nowrap leading-tight">
+                              {opt.label}
                             </span>
                           </button>
                         );
@@ -965,11 +1004,13 @@ export function App() {
                         }}
                       />
                     </div>
-                    {signalInfo.phase === 'red' && signalInfo.meters <= 24 && (
-                      <p className="text-[11px] font-extrabold text-[#9e3a28] whitespace-nowrap leading-none">
-                        {APP_DATA.text.signalReleaseHint}
-                      </p>
-                    )}
+                    {signalInfo.phase === 'red' &&
+                      signalInfo.meters <= 24 &&
+                      !autoDriveEnabled && (
+                        <p className="text-[11px] font-extrabold text-[#9e3a28] whitespace-nowrap leading-none">
+                          {APP_DATA.text.signalReleaseHint}
+                        </p>
+                      )}
                   </>
                 )}
               </div>
@@ -991,7 +1032,7 @@ export function App() {
                 </span>
               </div>
               <p className="text-[12px] sm:text-[14px] font-extrabold text-[#fffdf5] text-stroke-soft whitespace-nowrap leading-tight">
-                {APP_DATA.text.touchHint}
+                {autoDriveEnabled ? APP_DATA.text.touchHintAutoDrive : APP_DATA.text.touchHint}
               </p>
             </div>
           )}
@@ -1107,6 +1148,30 @@ export function App() {
                         }`}
                       >
                         {spd.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="flex flex-col gap-1">
+                <p className="text-[13px] font-extrabold text-[#6b4d24] text-center">
+                  {APP_DATA.text.pickAutoDrive}
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  {APP_DATA.autoDriveOptions.map((opt) => {
+                    const active = opt.enabled === autoDriveEnabled;
+                    return (
+                      <button
+                        key={opt.label}
+                        type="button"
+                        onClick={() => handleSelectAutoDriveEnabled(opt.enabled)}
+                        className={`storybook-btn rounded-2xl py-2 px-1.5 text-[13px] font-extrabold cursor-pointer whitespace-nowrap ${
+                          active
+                            ? 'bg-[#dff2c2] border-[2.5px] border-[#5f9640] text-[#2f541a]'
+                            : 'bg-[#fffdf6] border-2 border-[#d4ba8b] text-[#6b4d24]'
+                        }`}
+                      >
+                        {opt.label}
                       </button>
                     );
                   })}

@@ -85,6 +85,11 @@ export interface SignalOptionConfig {
   label: string;
 }
 
+export interface AutoDriveOptionConfig {
+  enabled: boolean;
+  label: string;
+}
+
 export interface DestinationCountOptionConfig {
   count: DestinationCount;
   label: string;
@@ -314,6 +319,18 @@ export const APP_DATA = {
     },
   ] as SignalOptionConfig[],
 
+  /** じどうではしる（ゆびを はなしても すすむ）の オン・オフ せってい */
+  autoDriveOptions: [
+    {
+      enabled: false,
+      label: 'オフ',
+    },
+    {
+      enabled: true,
+      label: 'オン',
+    },
+  ] as AutoDriveOptionConfig[],
+
   /** こーすの ながさ せってい（きょりベースで ゴール地点と ゴールラインが 画面外から 近づいてくる！） */
   courses: [
     {
@@ -437,6 +454,7 @@ export const APP_DATA = {
     pickColor: 'いろを えらぼう',
     pickObstacle: 'しょうがいぶつ',
     pickSignal: 'しんごう',
+    pickAutoDrive: 'じどうではしる',
     pickCourse: 'ちてんかんの ながさ',
     pickDestinationCount: 'もくてきちの かず',
     pickGameSpeed: 'スピード',
@@ -446,6 +464,7 @@ export const APP_DATA = {
     appleUnit: 'こ',
     moveHint: 'うごかす',
     touchHint: 'がめんを さわると はしるよ',
+    touchHintAutoDrive: 'さゆうに うごかせるよ',
     finishButton: 'おわる',
     pauseTitle: 'おやすみちゅう',
     resumeButton: 'つづける',
