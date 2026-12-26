@@ -1,5 +1,59 @@
 import { APP_DATA, type LocationId, getLocationById } from './gameData';
 
+// 地点イラスト画像のメモリキャッシュ（読み込み完了後に自動で高品質イラストを表示）
+const locationImageCache = new Map<LocationId, HTMLImageElement>();
+
+function getLoadedLocationImage(locationId: LocationId): HTMLImageElement | null {
+  if (typeof Image === 'undefined') return null;
+  let img = locationImageCache.get(locationId);
+  if (!img) {
+    const loc = getLocationById(locationId);
+    if (!loc.imagePath) return null;
+    img = new Image();
+    img.decoding = 'async';
+    img.src = loc.imagePath;
+    locationImageCache.set(locationId, img);
+  }
+  return img.complete && img.naturalWidth > 0 ? img : null;
+}
+
+function drawImageCover(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  dx: number,
+  dy: number,
+  dw: number,
+  dh: number,
+  focusX = 0.5,
+  focusY = 0.5,
+  zoom = 1.08
+) {
+  const iw = img.naturalWidth;
+  const ih = img.naturalHeight;
+  if (iw <= 0 || ih <= 0) return;
+  const targetRatio = dw / dh;
+  const imgRatio = iw / ih;
+  let sw: number;
+  let sh: number;
+  if (imgRatio > targetRatio) {
+    sh = ih / zoom;
+    sw = sh * targetRatio;
+  } else {
+    sw = iw / zoom;
+    sh = sw / targetRatio;
+  }
+  const sx = Math.max(0, Math.min(iw - sw, (iw - sw) * focusX));
+  const sy = Math.max(0, Math.min(ih - sh, (ih - sh) * focusY));
+  ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
+}
+
+// 起動直後から7地点すべてを先読み
+if (typeof Image !== 'undefined') {
+  APP_DATA.locations.forEach((loc) => {
+    getLoadedLocationImage(loc.id);
+  });
+}
+
 function drawRoundedRect(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -100,6 +154,35 @@ export function drawLocationIcon(
   ctx.beginPath();
   ctx.arc(0, 0, 28, 0, Math.PI * 2);
   ctx.fill();
+
+  const img = getLoadedLocationImage(locationId);
+  if (img) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(0, 0, 27, 0, Math.PI * 2);
+    ctx.clip();
+    drawImageCover(
+      ctx,
+      img,
+      -27,
+      -27,
+      54,
+      54,
+      locationId === 'airport' ? 0.36 : 0.5,
+      locationId === 'airport' ? 0.56 : 0.5,
+      locationId === 'restaurant' ? 1.12 : 1.06
+    );
+    ctx.restore();
+
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.arc(0, 0, 28, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
   ctx.stroke();
 
   if (locationId === 'kindergarten') {
@@ -370,43 +453,99 @@ export function drawLocationForkSign(
   ctx.stroke();
   ctx.restore();
 
-  // おおきな かんばん ぼーど（太い テーマカラー枠 ＋ インク枠）
-  ctx.fillStyle = '#fffdf4';
-  ctx.strokeStyle = loc.roofColor;
-  ctx.lineWidth = 8;
-  drawRoundedRect(ctx, -baseW / 2, -baseH / 2, baseW, baseH, 24);
-  ctx.fill();
-  ctx.stroke();
-
-  ctx.strokeStyle = ink;
-  ctx.lineWidth = 3;
-  drawRoundedRect(ctx, -baseW / 2, -baseH / 2, baseW, baseH, 24);
-  ctx.stroke();
-
-  // 名前部分の やわらかな カラーおび
-  ctx.save();
-  ctx.fillStyle = loc.accentColor;
-  ctx.globalAlpha = 0.28;
-  drawRoundedRect(ctx, -baseW / 2 + 9, 20, baseW - 18, 46, 14);
-  ctx.fill();
-  ctx.restore();
-
-  // おおきな イラスト アイコン（文字が読めない幼児でも ひとめで わかる！）
-  drawLocationIcon(ctx, locationId, 0, -24, 40, time);
-
-  // 太くて くっきり よみやすい ちてんの なまえ
-  ctx.fillStyle = '#3d250d';
-  const fontSize = isLong
+  const img = getLoadedLocationImage(locationId);
+  const labelFontSize = isLong
     ? loc.label.length >= 9
       ? 16
       : 19
     : loc.label.length >= 4
       ? 23
       : 27;
-  ctx.font = `900 ${fontSize}px "M PLUS Rounded 1c", sans-serif`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(loc.label, 0, 44, baseW - 22);
+
+  if (img) {
+    // 看板いっぱいに 地点イラストを ひろげて 表示（丸い枠なし！）
+    ctx.fillStyle = '#fffdf4';
+    drawRoundedRect(ctx, -baseW / 2, -baseH / 2, baseW, baseH, 24);
+    ctx.fill();
+
+    ctx.save();
+    drawRoundedRect(ctx, -baseW / 2 + 2, -baseH / 2 + 2, baseW - 4, baseH - 4, 22);
+    ctx.clip();
+
+    drawImageCover(
+      ctx,
+      img,
+      -baseW / 2,
+      -baseH / 2,
+      baseW,
+      baseH,
+      locationId === 'airport' ? 0.42 : 0.5,
+      locationId === 'airport' ? 0.56 : 0.48,
+      locationId === 'restaurant' ? 1.12 : 1.04
+    );
+
+    // 名前が くっきり 読めるように、下端に やわらかな クリーム色の 帯をかさねる
+    const bandH = 38;
+    const bandY = baseH / 2 - bandH;
+    ctx.fillStyle = 'rgba(255, 253, 244, 0.9)';
+    ctx.fillRect(-baseW / 2, bandY, baseW, bandH);
+
+    // 帯の さかいめに さりげない テーマカラーの ライン
+    ctx.strokeStyle = loc.roofColor;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(-baseW / 2, bandY);
+    ctx.lineTo(baseW / 2, bandY);
+    ctx.stroke();
+
+    ctx.restore();
+
+    // おおきな かんばん ぼーど枠（太い テーマカラー枠 ＋ インク枠）
+    ctx.strokeStyle = loc.roofColor;
+    ctx.lineWidth = 8;
+    drawRoundedRect(ctx, -baseW / 2, -baseH / 2, baseW, baseH, 24);
+    ctx.stroke();
+
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = 3;
+    drawRoundedRect(ctx, -baseW / 2, -baseH / 2, baseW, baseH, 24);
+    ctx.stroke();
+
+    // 太くて くっきり よみやすい ちてんの なまえ
+    ctx.fillStyle = '#3d250d';
+    ctx.font = `900 ${labelFontSize}px "M PLUS Rounded 1c", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(loc.label, 0, bandY + bandH / 2 - 2, baseW - 22);
+  } else {
+    // 画像読み込み中のフォールバック表示
+    ctx.fillStyle = '#fffdf4';
+    ctx.strokeStyle = loc.roofColor;
+    ctx.lineWidth = 8;
+    drawRoundedRect(ctx, -baseW / 2, -baseH / 2, baseW, baseH, 24);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = 3;
+    drawRoundedRect(ctx, -baseW / 2, -baseH / 2, baseW, baseH, 24);
+    ctx.stroke();
+
+    ctx.save();
+    ctx.fillStyle = loc.accentColor;
+    ctx.globalAlpha = 0.28;
+    drawRoundedRect(ctx, -baseW / 2 + 9, 20, baseW - 18, 46, 14);
+    ctx.fill();
+    ctx.restore();
+
+    drawLocationIcon(ctx, locationId, 0, -24, 40, time);
+
+    ctx.fillStyle = '#3d250d';
+    ctx.font = `900 ${labelFontSize}px "M PLUS Rounded 1c", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(loc.label, 0, 44, baseW - 22);
+  }
 
   ctx.restore();
 }
@@ -523,6 +662,38 @@ function drawMainLot(
   ink: string,
   time: number
 ) {
+  const img = getLoadedLocationImage(locationId);
+  if (img) {
+    // 絵本イラストを額縁風に大きく表示＋下に小さな駐車スペース
+    ctx.fillStyle = '#fffdf4';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = 3;
+    drawRoundedRect(ctx, -90, -108, 180, 148, 14);
+    ctx.fill();
+    ctx.save();
+    drawRoundedRect(ctx, -84, -102, 168, 136, 10);
+    ctx.clip();
+    drawImageCover(
+      ctx,
+      img,
+      -84,
+      -102,
+      168,
+      136,
+      locationId === 'airport' ? 0.44 : 0.5,
+      locationId === 'airport' ? 0.54 : 0.5,
+      locationId === 'restaurant' ? 1.1 : 1.04
+    );
+    ctx.restore();
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = 2.8;
+    drawRoundedRect(ctx, -90, -108, 180, 148, 14);
+    ctx.stroke();
+
+    drawParkingBayRow(ctx, -84, 50, 168, 54, 4);
+    return;
+  }
+
   if (locationId === 'kindergarten') {
     ctx.fillStyle = '#f5dfb3';
     ctx.strokeStyle = ink;

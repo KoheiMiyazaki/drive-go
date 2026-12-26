@@ -125,56 +125,49 @@ export const APP_DATA = {
       label: 'ようちえん',
       accentColor: '#ff9eb5',
       roofColor: '#ef6a56',
-      /* TODO: 画像差し替え用パス */
-      imagePath: null,
+      imagePath: './src/assets/images/loc_kindergarten_1798252826070.jpg',
     },
     {
       id: 'mall',
       label: 'ショッピングモール',
       accentColor: '#f7b249',
       roofColor: '#5aa7d9',
-      /* TODO: 画像差し替え用パス */
-      imagePath: null,
+      imagePath: './src/assets/images/loc_mall_1798252827072.jpg',
     },
     {
       id: 'station',
       label: 'えき',
       accentColor: '#6db577',
       roofColor: '#5a7085',
-      /* TODO: 画像差し替え用パス */
-      imagePath: null,
+      imagePath: './src/assets/images/loc_station_1798252827866.jpg',
     },
     {
       id: 'office',
       label: 'かいしゃ',
       accentColor: '#6da6e3',
       roofColor: '#486d94',
-      /* TODO: 画像差し替え用パス */
-      imagePath: null,
+      imagePath: './src/assets/images/loc_office_1798252827091.jpg',
     },
     {
       id: 'supermarket',
       label: 'スーパーマーケット',
       accentColor: '#68b863',
       roofColor: '#f08b36',
-      /* TODO: 画像差し替え用パス */
-      imagePath: null,
+      imagePath: './src/assets/images/loc_supermarket_1798252827742.jpg',
     },
     {
       id: 'airport',
       label: 'くうこう',
       accentColor: '#5bc0eb',
       roofColor: '#7b9cb8',
-      /* TODO: 画像差し替え用パス */
-      imagePath: null,
+      imagePath: './assets/aistudio/shared_image_c4750b11.jpg',
     },
     {
       id: 'restaurant',
       label: 'レストラン',
       accentColor: '#e86a52',
       roofColor: '#c94c38',
-      /* TODO: 画像差し替え用パス */
-      imagePath: null,
+      imagePath: './src/assets/images/loc_restaurant_1798252828657.jpg',
     },
   ] as LocationConfig[],
 

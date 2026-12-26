@@ -1,5 +1,11 @@
 import React from 'react';
-import { getColorById, type ColorId, type LocationId, type VehicleId } from '../gameData';
+import {
+  getColorById,
+  getLocationById,
+  type ColorId,
+  type LocationId,
+  type VehicleId,
+} from '../gameData';
 
 /** えほんふうの りんご SVG */
 export const AppleIcon: React.FC<{ className?: string }> = ({ className = 'w-10 h-10' }) => (
@@ -290,11 +296,33 @@ export const ArrowRightHintIcon: React.FC<{ className?: string }> = ({ className
   </svg>
 );
 
-/** シークバーの ゴールに 表示する 7つの ちてん ミニアイコン（幼児にも ひとめで わかる！） */
+/** シークバー・ルート・バナーに表示する 7つの ちてん イラストアイコン */
 export const LocationMiniIcon: React.FC<{
   locationId: LocationId;
   className?: string;
 }> = ({ locationId, className = 'w-9 h-9' }) => {
+  const loc = getLocationById(locationId);
+  if (loc.imagePath) {
+    return (
+      <span
+        className={`${className} relative inline-flex items-center justify-center rounded-full overflow-hidden border-[2.2px] border-[#4d3e31] bg-[#fffdf4] shadow-sm`}
+      >
+        <img
+          src={loc.imagePath}
+          alt={loc.label}
+          referrerPolicy="no-referrer"
+          draggable={false}
+          className="w-full h-full object-cover scale-[1.08]"
+          style={
+            locationId === 'airport'
+              ? { objectPosition: '42% 55%' }
+              : undefined
+          }
+        />
+      </span>
+    );
+  }
+
   const ink = '#4d3e31';
   const bgMap: Record<LocationId, string> = {
     kindergarten: '#ffe4ea',
