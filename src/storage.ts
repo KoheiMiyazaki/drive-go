@@ -15,17 +15,21 @@ export interface SaveData {
   soundEnabled: boolean;
   bestApples: number;
   totalApples: number;
+  defaultsVersion?: number;
 }
+
+const CURRENT_DEFAULTS_VERSION = 3;
 
 const DEFAULT_SAVE: SaveData = {
   selectedVehicleId: 'sports',
   selectedColorId: 'red',
-  obstacleDensity: 'normal',
-  signalsEnabled: true,
-  courseLengthId: 'short',
+  obstacleDensity: 'none',
+  signalsEnabled: false,
+  courseLengthId: 'normal',
   soundEnabled: true,
   bestApples: 0,
   totalApples: 0,
+  defaultsVersion: CURRENT_DEFAULTS_VERSION,
 };
 
 function isValidVehicleId(v: unknown): v is VehicleId {
@@ -49,6 +53,9 @@ export function loadSaveData(): SaveData {
     const raw = window.localStorage.getItem(APP_DATA.storageKey);
     if (!raw) return DEFAULT_SAVE;
     const parsed = JSON.parse(raw) as Partial<SaveData>;
+    const savedVer = typeof parsed.defaultsVersion === 'number' ? parsed.defaultsVersion : 0;
+    const resetAllV2 = savedVer < 2;
+    const resetCourseV3 = savedVer < 3;
     return {
       selectedVehicleId: isValidVehicleId(parsed.selectedVehicleId)
         ? parsed.selectedVehicleId
@@ -56,16 +63,18 @@ export function loadSaveData(): SaveData {
       selectedColorId: isValidColorId(parsed.selectedColorId)
         ? parsed.selectedColorId
         : DEFAULT_SAVE.selectedColorId,
-      obstacleDensity: isValidObstacleDensity(parsed.obstacleDensity)
-        ? parsed.obstacleDensity
-        : DEFAULT_SAVE.obstacleDensity,
+      obstacleDensity:
+        !resetAllV2 && isValidObstacleDensity(parsed.obstacleDensity)
+          ? parsed.obstacleDensity
+          : DEFAULT_SAVE.obstacleDensity,
       signalsEnabled:
-        typeof parsed.signalsEnabled === 'boolean'
+        !resetAllV2 && typeof parsed.signalsEnabled === 'boolean'
           ? parsed.signalsEnabled
           : DEFAULT_SAVE.signalsEnabled,
-      courseLengthId: isValidCourseId(parsed.courseLengthId)
-        ? parsed.courseLengthId
-        : DEFAULT_SAVE.courseLengthId,
+      courseLengthId:
+        !resetCourseV3 && isValidCourseId(parsed.courseLengthId)
+          ? parsed.courseLengthId
+          : DEFAULT_SAVE.courseLengthId,
       soundEnabled:
         typeof parsed.soundEnabled === 'boolean'
           ? parsed.soundEnabled
@@ -78,6 +87,7 @@ export function loadSaveData(): SaveData {
         typeof parsed.totalApples === 'number' && parsed.totalApples >= 0
           ? Math.floor(parsed.totalApples)
           : 0,
+      defaultsVersion: CURRENT_DEFAULTS_VERSION,
     };
   } catch {
     return DEFAULT_SAVE;

@@ -1,6 +1,6 @@
 /**
  * 【データていぎファイル】
- * ゲーム内のすべての可変データ（くるま、いろ、しょうがいぶつの おおさ、こーす、しんごう、メッセージなど）を
+ * ゲーム内のすべての可変データ（くるま、いろ、7つのちてん、しょうがいぶつ、しんごう、こーす、メッセージ）を
  * ロジックから分離して一括管理しています。
  * ここを書き換えるだけで、べつのテーマや難易度にかんたんにカスタマイズできます。
  */
@@ -11,6 +11,23 @@ export type CourseLengthId = 'short' | 'normal' | 'endless';
 export type ObstacleDensityId = 'normal' | 'few' | 'none';
 export type ObstacleKind = 'cone' | 'rock';
 export type ItemKind = 'apple' | 'goldenApple';
+export type LocationId =
+  | 'kindergarten'
+  | 'mall'
+  | 'station'
+  | 'office'
+  | 'supermarket'
+  | 'airport'
+  | 'restaurant';
+
+export interface LocationConfig {
+  id: LocationId;
+  label: string;
+  accentColor: string;
+  roofColor: string;
+  /* TODO: 画像差し替え用パス（本物の画像を使うときにここを指定） */
+  imagePath: string | null;
+}
 
 export interface VehicleColorPalette {
   id: ColorId;
@@ -49,8 +66,8 @@ export interface VehicleConfig {
 export interface CourseConfig {
   id: CourseLengthId;
   label: string;
-  /** 制限時間（びょう）。null は ずーっと あそべる むげんもーど */
-  durationSeconds: number | null;
+  /** ゴール地点までの きょり (ワールドpx)。null は ずーっと あそべる むげんもーど */
+  goalDistancePx: number | null;
   detailLabel: string;
 }
 
@@ -70,7 +87,6 @@ export interface ItemConfig {
   kind: ItemKind;
   label: string;
   points: number;
-  /** しゅつげん かくりつ（おもみ） */
   spawnWeight: number;
   /* TODO: 画像差し替え用パス */
   imagePath: string | null;
@@ -79,9 +95,7 @@ export interface ItemConfig {
 export interface ObstacleConfig {
   kind: ObstacleKind;
   label: string;
-  /** あたったときの 減速時間（秒） */
   bumpSlowSeconds: number;
-  /** しゅつげん かくりつ（おもみ） */
   spawnWeight: number;
   /* TODO: 画像差し替え用パス */
   imagePath: string | null;
@@ -90,6 +104,66 @@ export interface ObstacleConfig {
 export const APP_DATA = {
   appName: 'ドライブでゴー！',
   storageKey: 'ringo_drive_save_v1',
+
+  /** スタート・ゴールで ランダムに えらばれる 7つの ちてん */
+  locations: [
+    {
+      id: 'kindergarten',
+      label: 'ようちえん',
+      accentColor: '#ff9eb5',
+      roofColor: '#ef6a56',
+      /* TODO: 画像差し替え用パス */
+      imagePath: null,
+    },
+    {
+      id: 'mall',
+      label: 'ショッピングモール',
+      accentColor: '#f7b249',
+      roofColor: '#5aa7d9',
+      /* TODO: 画像差し替え用パス */
+      imagePath: null,
+    },
+    {
+      id: 'station',
+      label: 'えき',
+      accentColor: '#6db577',
+      roofColor: '#5a7085',
+      /* TODO: 画像差し替え用パス */
+      imagePath: null,
+    },
+    {
+      id: 'office',
+      label: 'かいしゃ',
+      accentColor: '#6da6e3',
+      roofColor: '#486d94',
+      /* TODO: 画像差し替え用パス */
+      imagePath: null,
+    },
+    {
+      id: 'supermarket',
+      label: 'スーパーマーケット',
+      accentColor: '#68b863',
+      roofColor: '#f08b36',
+      /* TODO: 画像差し替え用パス */
+      imagePath: null,
+    },
+    {
+      id: 'airport',
+      label: 'くうこう',
+      accentColor: '#5bc0eb',
+      roofColor: '#7b9cb8',
+      /* TODO: 画像差し替え用パス */
+      imagePath: null,
+    },
+    {
+      id: 'restaurant',
+      label: 'レストラン',
+      accentColor: '#e86a52',
+      roofColor: '#c94c38',
+      /* TODO: 画像差し替え用パス */
+      imagePath: null,
+    },
+  ] as LocationConfig[],
 
   /** くるまの いろ 4しゅるい（あか・あお・きいろ・みどり） */
   colors: [
@@ -147,7 +221,7 @@ export const APP_DATA = {
     },
   ] as VehicleColorPalette[],
 
-  /** えらべる くるま 4しゅるい（UIは すべて ひらがな） */
+  /** えらべる くるま 4しゅるい */
   vehicles: [
     {
       id: 'sedan',
@@ -226,32 +300,32 @@ export const APP_DATA = {
   signalOptions: [
     {
       enabled: true,
-      label: 'でてくる',
+      label: 'あり',
     },
     {
       enabled: false,
-      label: 'でてこない',
+      label: 'なし',
     },
   ] as SignalOptionConfig[],
 
-  /** こーすの ながさ せってい */
+  /** こーすの ながさ せってい（きょりベースで ゴール地点と ゴールラインが 画面外から 近づいてくる！） */
   courses: [
     {
       id: 'short',
-      label: 'みじかい',
-      durationSeconds: 30,
-      detailLabel: '30びょう',
+      label: '30びょう',
+      goalDistancePx: 12600,
+      detailLabel: 'みじかい',
     },
     {
       id: 'normal',
-      label: 'ふつう',
-      durationSeconds: 60,
-      detailLabel: '60びょう',
+      label: '60びょう',
+      goalDistancePx: 25200,
+      detailLabel: 'ふつう',
     },
     {
       id: 'endless',
       label: 'ずーっと',
-      durationSeconds: null,
+      goalDistancePx: null,
       detailLabel: 'おわりなし',
     },
   ] as CourseConfig[],
@@ -276,7 +350,7 @@ export const APP_DATA = {
     },
   ] as ItemConfig[],
 
-  /** しょうがいぶつ（ぶつかっても げーむおーばーに ならない やさしい せっけい） */
+  /** しょうがいぶつ */
   obstacles: [
     {
       kind: 'cone',
@@ -298,21 +372,17 @@ export const APP_DATA = {
 
   /** まがりみち・わかれみち・しんごうの せってい */
   roadEvents: {
-    /** 1めーとる あたりの ピクセル数（カウントダウン表示用） */
     pixelsPerMeter: 18,
-    /** しんごうの ばなーを だしはじめる きょり (px) */
     signalWarningDistPx: 1120,
-    /** きいろ → あか へ かわる きょり (px) */
     signalRedDistPx: 760,
-    /** ていしせん まえで 「じょうずに とまれた！」になる はんい (px) */
     stopZoneMinPx: -58,
     stopZoneMaxPx: 270,
-    /** あかしんごうで とまれたときの ぼーなす りんご */
     stopBonusApples: 2,
-    /** あかから みどりに かわるまでの 待ちじかん (秒) */
     stopWaitSeconds: 1.75,
-    /** しんごうを みおわったあと みどり ばなーを 出す じかん (秒) */
     greenBannerSeconds: 1.35,
+    detourDistancePx: 2200,
+    boostDurationSeconds: 3.0,
+    boostSpeedMultiplier: 2.0,
   },
 
   /** ぱれっと（えんぴつ・えほんふうの あたたかい いろあい） */
@@ -331,19 +401,14 @@ export const APP_DATA = {
 
   /** おんせい せってい（TODO: 音声差し替え用パス） */
   sounds: {
-    /* TODO: 音声差し替え用パス（例: './audio/apple.mp3'） */
     applePath: null,
-    /* TODO: 音声差し替え用パス */
     goldenApplePath: null,
-    /* TODO: 音声差し替え用パス */
     bumpPath: null,
-    /* TODO: 音声差し替え用パス */
     goalPath: null,
-    /* TODO: 音声差し替え用パス */
     buttonPath: null,
   },
 
-  /** げーむ UI もじ（タイトル以外は すべて ひらがな） */
+  /** げーむ UI もじ */
   text: {
     title: 'ドライブでゴー！',
     pickVehicle: 'くるまを えらぼう',
@@ -351,6 +416,7 @@ export const APP_DATA = {
     pickObstacle: 'しょうがいぶつ',
     pickSignal: 'しんごう',
     pickCourse: 'はしる ながさ',
+    detailSettingsTitle: 'こまかい せってい',
     startButton: 'しゅっぱつ！',
     appleLabel: 'りんご',
     appleUnit: 'こ',
@@ -364,14 +430,15 @@ export const APP_DATA = {
     soundOn: 'おと あり',
     soundOff: 'おと なし',
     goalTitle: 'ごーる！',
+    arrivedSuffix: 'に とうちゃく！',
     endTitle: 'おしまい！',
     scoreHeading: 'あつめた りんご',
     newRecord: 'あたらしい きろく！',
     bestLabel: 'さいこう',
     totalLabel: 'ぜんぶで',
     playAgain: 'もういちど！',
-    remainingLabel: 'のこり',
-    secondsUnit: 'びょう',
+    toGoalSuffix: 'まで',
+    distanceUnit: 'めーとる',
     bonkWord: 'ぽよん！',
     stopWord: 'とまれ',
     signalYellowTitle: 'もうすぐ あか',
@@ -384,17 +451,30 @@ export const APP_DATA = {
     signalReleaseHint: 'ゆびを はなして とまろう',
     forkLeftLabel: 'ひだり',
     forkRightLabel: 'みぎ',
-    bridgeSignLabel: 'うみの はし',
-    overpassSignLabel: 'こうかどうろ',
+    forkGoLeft: 'ひだり！',
+    forkGoRight: 'みぎ！',
+    detourWord: 'まわりみち！',
+    correctForkWord: 'こっちだよ！',
+    boostWord: 'びゅーん！',
+    startSignPrefix: 'しゅっぱつ：',
+    goalSignPrefix: 'ごーる：',
   },
 
   /** どうろ・すぽーん ぱらめーた */
   road: {
     laneCount: 3,
+    /** 1しゃせん時の 道路幅比率（3しゃせん比） */
+    oneLaneWidthRatio: 0.56,
+    /** スタート直後の 1しゃせん区間の長さ */
+    startOneLaneLength: 560,
+    /** 1しゃせん ↔ 3しゃせんの なめらかな つなぎ区間 */
+    laneTransitionLength: 320,
+    /** ゴール直前の 1しゃせん区間の長さ */
+    goalOneLaneLead: 580,
     baseScrollSpeed: 420,
     accelRate: 1150,
     decelRate: 920,
-    vehicleBottomRatio: 0.21,
+    vehicleBottomRatio: 0.28,
     spawnMinSpacing: 210,
     spawnMaxSpacing: 265,
   },
@@ -416,4 +496,17 @@ export function getObstacleDensityById(id: ObstacleDensityId): ObstacleDensityCo
   return (
     APP_DATA.obstacleDensities.find((d) => d.id === id) ?? APP_DATA.obstacleDensities[0]
   );
+}
+
+export function getLocationById(id: LocationId): LocationConfig {
+  return APP_DATA.locations.find((l) => l.id === id) ?? APP_DATA.locations[0];
+}
+
+/** ランダムな スタート / ゴール地点を選ぶ（同じ地点にはならない） */
+export function pickRandomDestination(excludeId?: LocationId): LocationId {
+  const pool = excludeId
+    ? APP_DATA.locations.filter((l) => l.id !== excludeId)
+    : APP_DATA.locations;
+  const chosen = pool[Math.floor(Math.random() * pool.length)] ?? APP_DATA.locations[0];
+  return chosen.id;
 }

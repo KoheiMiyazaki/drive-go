@@ -2,6 +2,7 @@ import {
   APP_DATA,
   type ColorId,
   type ItemKind,
+  type LocationId,
   type ObstacleKind,
   type VehicleColorPalette,
   type VehicleConfig,
@@ -36,6 +37,27 @@ export interface RoadSegment {
   startY: number;
   endY: number;
   amplitude: number;
+  /** 分かれ道専用：左右の看板に出す地点 */
+  leftLocationId?: LocationId;
+  rightLocationId?: LocationId;
+  /** ゴールへ近づく 正解の 方向（endless時は undefined） */
+  correctSide?: 'left' | 'right';
+  /** プレイヤーが えらんだ 方向（確定前は null） */
+  chosenBranch?: 'left' | 'right' | null;
+  /** 確定後 0 -> 1 で 選んだ道を 中央へ、反対の道を 画面外へ ながす */
+  branchVisualT?: number;
+  /** まわりみち・せいかい 判定が 済んだか */
+  detourResolved?: boolean;
+}
+
+export interface ForkBranchState {
+  t: number;
+  splitT: number;
+  flareHalfW: number;
+  leftCenterX: number;
+  rightCenterX: number;
+  leftHalfW: number;
+  rightHalfW: number;
 }
 
 export interface RoadSample {
@@ -47,7 +69,7 @@ export interface RoadSample {
   slope: number;
   /** 分かれ道ブレンド量 0 (1本) 〜 1 (完全に2本に分離) */
   forkAmount: number;
-  /** 中央の草むら島の開き量 0 〜 1（外側の広がりより遅れて滑らかに出現） */
+  /** 中央の草むら島の開き量 0 〜 1 */
   forkIslandAmount: number;
   /** うみの はし ブレンド量 0 〜 1 */
   bridgeAmount: number;
@@ -61,6 +83,14 @@ export interface RoadSample {
   outerHalfWidth: number;
   /** その地点の中央島までの半幅 (px) — 連続・段差なし */
   islandHalfWidth: number;
+  /** 車線幅ブレンド量 0 (1しゃせん) 〜 1 (3しゃせん) */
+  laneBlend: number;
+  /** 合流しない分かれ道：左右それぞれのリアルタイム位置（フォーク中のみ） */
+  forkLeftCenterX?: number;
+  forkRightCenterX?: number;
+  forkLeftHalfW?: number;
+  forkRightHalfW?: number;
+  forkChosenBranch?: 'left' | 'right' | null;
 }
 
 export type SignalPhase = 'yellow' | 'red' | 'stopped_good' | 'passed_red' | 'green';
@@ -84,8 +114,8 @@ export interface RoadEntity {
   worldY: number;
   /** 分かれ道上にある場合は 'left' | 'right' */
   branch: 'left' | 'right' | null;
-  type: 'item' | 'obstacle';
-  kind: ItemKind | ObstacleKind;
+  type: 'item' | 'obstacle' | 'boost';
+  kind: ItemKind | ObstacleKind | 'boostPad';
   size: number;
   collected?: boolean;
   bumped?: boolean;
@@ -142,8 +172,8 @@ export function computeRoadGeometry(
   const vehicleW = Math.max(42, Math.min(88, roadWidth * vehicle.widthScale));
   const vehicleH = vehicleW * vehicle.aspectRatio;
   const bottomMargin = isLandscape
-    ? Math.max(height * 0.14, 72)
-    : Math.max(height * 0.17, 106);
+    ? Math.max(height * 0.24, 120)
+    : Math.max(height * APP_DATA.road.vehicleBottomRatio, 190);
   const vehicleY = height - bottomMargin;
 
   // 画面端からはみ出さないように カーブ量・分岐幅を自動調整
@@ -189,25 +219,91 @@ function smoothPlateau(t: number, edge = 0.24): number {
   return 1;
 }
 
-/** 島の先端を丸くみせる スムーズカーブ (0 -> 1 -> 1 -> 0) */
-function smoothRoundedIsland(t: number, start = 0.14, end = 0.86, ramp = 0.16): number {
-  if (t <= start || t >= end) return 0;
-  if (t < start + ramp) {
-    const u = (t - start) / ramp;
-    // sqrt(sin) を使うと先端が丸いティアドロップ形状になる
-    return Math.sqrt(Math.sin(u * (Math.PI / 2)));
+/** なめらかな 0 -> 1 イージング */
+function easeCosine(u: number): number {
+  const c = Math.max(0, Math.min(1, u));
+  return 0.5 - 0.5 * Math.cos(c * Math.PI);
+}
+
+/** 合流しない Y字分かれ道の 各ワールドYにおける 左右ブランチ座標を計算 */
+export function getForkBranchState(
+  seg: RoadSegment,
+  worldY: number,
+  geo: RoadGeometry
+): ForkBranchState {
+  const len = Math.max(1, seg.endY - seg.startY);
+  const t = Math.max(0, Math.min(1, (worldY - seg.startY) / len));
+  const splitT = 0.24;
+  const isLandscape = geo.width > geo.height;
+  const midX = geo.width / 2;
+  const mainHalf = geo.roadWidth / 2;
+  const branchBaseHalf = Math.max(46, geo.forkBranchWidth / 2);
+  const islandGap = isLandscape
+    ? Math.min(54, geo.roadWidth * 0.14)
+    : Math.max(22, Math.min(34, geo.roadWidth * 0.095));
+  const baseSpread = branchBaseHalf + islandGap;
+  const flareEndHalf = baseSpread + branchBaseHalf;
+
+  if (t <= splitT) {
+    const u = easeCosine(t / splitT);
+    const flareHalfW = mainHalf + (flareEndHalf - mainHalf) * u;
+    return {
+      t,
+      splitT,
+      flareHalfW,
+      leftCenterX: midX - baseSpread * u,
+      rightCenterX: midX + baseSpread * u,
+      leftHalfW: branchBaseHalf,
+      rightHalfW: branchBaseHalf,
+    };
   }
-  if (t > end - ramp) {
-    const u = (end - t) / ramp;
-    return Math.sqrt(Math.sin(u * (Math.PI / 2)));
+
+  const u = (t - splitT) / (1 - splitT); // 0 -> 1
+  const extraDiverge =
+    Math.pow(u, 1.55) *
+    (isLandscape ? Math.min(280, geo.width * 0.3) : Math.max(135, geo.width * 0.38));
+
+  const symLeftX = midX - (baseSpread + extraDiverge);
+  const symRightX = midX + (baseSpread + extraDiverge);
+
+  const chosenSmooth = easeCosine(Math.min(1, u * 1.12));
+  const v = seg.branchVisualT ?? 0;
+
+  let leftCenterX = symLeftX;
+  let rightCenterX = symRightX;
+  let leftHalfW = branchBaseHalf;
+  let rightHalfW = branchBaseHalf;
+
+  if (seg.chosenBranch === 'left') {
+    const chosenX = (midX - baseSpread) * (1 - chosenSmooth) + midX * chosenSmooth;
+    const chosenHalf = branchBaseHalf + (mainHalf - branchBaseHalf) * chosenSmooth;
+    leftCenterX = symLeftX * (1 - v) + chosenX * v;
+    leftHalfW = branchBaseHalf * (1 - v) + chosenHalf * v;
+    rightCenterX = symRightX + v * Math.pow(u, 1.2) * (geo.width * 0.5);
+  } else if (seg.chosenBranch === 'right') {
+    const chosenX = (midX + baseSpread) * (1 - chosenSmooth) + midX * chosenSmooth;
+    const chosenHalf = branchBaseHalf + (mainHalf - branchBaseHalf) * chosenSmooth;
+    rightCenterX = symRightX * (1 - v) + chosenX * v;
+    rightHalfW = branchBaseHalf * (1 - v) + chosenHalf * v;
+    leftCenterX = symLeftX - v * Math.pow(u, 1.2) * (geo.width * 0.5);
   }
-  return 1;
+
+  return {
+    t,
+    splitT,
+    flareHalfW: flareEndHalf,
+    leftCenterX,
+    rightCenterX,
+    leftHalfW,
+    rightHalfW,
+  };
 }
 
 export function getRoadSampleAtWorldY(
   segments: RoadSegment[],
   worldY: number,
-  geo: RoadGeometry
+  geo: RoadGeometry,
+  goalWorldY: number | null = null
 ): RoadSample {
   let offsetX = 0;
   let slope = 0;
@@ -215,6 +311,8 @@ export function getRoadSampleAtWorldY(
   let forkIslandAmount = 0;
   let bridgeAmount = 0;
   let overpassAmount = 0;
+  let activeForkSeg: RoadSegment | null = null;
+  let forkState: ForkBranchState | null = null;
 
   for (let i = 0; i < segments.length; i++) {
     const seg = segments[i];
@@ -228,8 +326,11 @@ export function getRoadSampleAtWorldY(
       offsetX = sign * amp * smoothBell(t);
       slope = sign * amp * (Math.PI / len) * Math.sin(t * Math.PI * 2);
     } else if (seg.kind === 'fork') {
-      forkAmount = smoothPlateau(t, 0.25);
-      forkIslandAmount = smoothRoundedIsland(t, 0.16, 0.84, 0.13);
+      activeForkSeg = seg;
+      forkState = getForkBranchState(seg, worldY, geo);
+      forkAmount = forkState.t <= forkState.splitT ? easeCosine(forkState.t / forkState.splitT) : 1;
+      forkIslandAmount =
+        forkState.t <= forkState.splitT ? 0 : Math.min(1, (forkState.t - forkState.splitT) / 0.12);
     } else if (seg.kind === 'seaBridge') {
       bridgeAmount = smoothPlateau(t, 0.12);
     } else if (seg.kind === 'overpass') {
@@ -238,20 +339,70 @@ export function getRoadSampleAtWorldY(
     break;
   }
 
-  const mainHalf = geo.roadWidth / 2;
-  const fullForkOuterHalf = geo.forkSpread + geo.forkBranchWidth / 2;
-  const fullIslandHalf = Math.max(20, geo.forkSpread - geo.forkBranchWidth / 2);
+  // スタート直後・ゴール直前は 1しゃせん（それ以外は 3しゃせん）。タイトル画面（segmentsが空）は3しゃせんのまま。
+  let laneBlend = 1;
+  if (segments.length > 0) {
+    const startFlat = APP_DATA.road.startOneLaneLength;
+    const transLen = APP_DATA.road.laneTransitionLength;
+    if (worldY <= startFlat) {
+      laneBlend = 0;
+    } else if (worldY < startFlat + transLen) {
+      laneBlend = easeCosine((worldY - startFlat) / transLen);
+    }
 
-  // 段差ゼロで 滑らかに外へひらく
-  const outerHalfWidth = mainHalf + (fullForkOuterHalf - mainHalf) * forkAmount;
-  const islandHalfWidth = fullIslandHalf * forkIslandAmount;
+    if (goalWorldY !== null) {
+      const goalFlatStart = goalWorldY - APP_DATA.road.goalOneLaneLead;
+      const goalTransStart = goalFlatStart - transLen;
+      if (worldY >= goalFlatStart) {
+        laneBlend = 0;
+      } else if (worldY > goalTransStart) {
+        const goalBlend = 1 - easeCosine((worldY - goalTransStart) / transLen);
+        laneBlend = Math.min(laneBlend, goalBlend);
+      }
+    }
+  }
 
-  // 各分岐道路の中心は「外端」と「島端」のちょうど真ん中
-  const branchWidth = Math.max(76, outerHalfWidth - islandHalfWidth);
-  const branchSpread = (outerHalfWidth + islandHalfWidth) / 2;
+  const widthRatio =
+    APP_DATA.road.oneLaneWidthRatio + (1 - APP_DATA.road.oneLaneWidthRatio) * laneBlend;
+  const mainHalf = (geo.roadWidth / 2) * widthRatio;
+
+  let centerX = geo.width / 2 + offsetX;
+  let outerHalfWidth = mainHalf;
+  let islandHalfWidth = 0;
+  let branchSpread = geo.forkSpread;
+  let branchWidth = geo.forkBranchWidth;
+
+  if (activeForkSeg && forkState) {
+    if (forkState.t <= forkState.splitT) {
+      outerHalfWidth = forkState.flareHalfW;
+      islandHalfWidth = 0;
+      branchSpread = (forkState.rightCenterX - forkState.leftCenterX) / 2;
+      branchWidth = forkState.leftHalfW * 2;
+    } else {
+      const leftInner = forkState.leftCenterX + forkState.leftHalfW;
+      const rightInner = forkState.rightCenterX - forkState.rightHalfW;
+      islandHalfWidth = Math.max(0, (rightInner - leftInner) / 2);
+      const midCenter = (forkState.leftCenterX + forkState.rightCenterX) / 2;
+      branchSpread = Math.abs(forkState.rightCenterX - midCenter);
+      branchWidth = forkState.leftHalfW * 2;
+
+      if (activeForkSeg.chosenBranch === 'left') {
+        centerX = forkState.leftCenterX;
+        outerHalfWidth = forkState.leftHalfW;
+      } else if (activeForkSeg.chosenBranch === 'right') {
+        centerX = forkState.rightCenterX;
+        outerHalfWidth = forkState.rightHalfW;
+      } else {
+        outerHalfWidth = Math.max(
+          Math.abs(forkState.leftCenterX - forkState.leftHalfW - geo.width / 2),
+          Math.abs(forkState.rightCenterX + forkState.rightHalfW - geo.width / 2)
+        );
+      }
+    }
+  }
 
   return {
-    centerX: geo.width / 2 + offsetX,
+    centerX,
     offsetX,
     slope,
     forkAmount,
@@ -262,6 +413,12 @@ export function getRoadSampleAtWorldY(
     branchWidth,
     outerHalfWidth,
     islandHalfWidth,
+    laneBlend,
+    forkLeftCenterX: forkState?.leftCenterX,
+    forkRightCenterX: forkState?.rightCenterX,
+    forkLeftHalfW: forkState?.leftHalfW,
+    forkRightHalfW: forkState?.rightHalfW,
+    forkChosenBranch: activeForkSeg?.chosenBranch ?? null,
   };
 }
 
@@ -279,15 +436,22 @@ export function getEntityScreenPos(
   ent: RoadEntity,
   segments: RoadSegment[],
   scrollDistance: number,
-  geo: RoadGeometry
+  geo: RoadGeometry,
+  goalWorldY: number | null = null
 ): { x: number; y: number; sample: RoadSample } {
-  const sample = getRoadSampleAtWorldY(segments, ent.worldY, geo);
+  const sample = getRoadSampleAtWorldY(segments, ent.worldY, geo, goalWorldY);
   const y = worldYToScreenY(ent.worldY, scrollDistance, geo);
   let x: number;
-  if (sample.forkIslandAmount > 0.1 && ent.branch) {
-    const dir = ent.branch === 'left' ? -1 : 1;
-    const branchCenter = sample.centerX + dir * sample.branchSpread;
-    x = branchCenter + (ent.xRatio - 0.5) * sample.branchWidth;
+  if (
+    sample.forkLeftCenterX !== undefined &&
+    sample.forkRightCenterX !== undefined &&
+    ent.branch
+  ) {
+    const branchCenter =
+      ent.branch === 'left' ? sample.forkLeftCenterX : sample.forkRightCenterX;
+    const branchHalf =
+      ent.branch === 'left' ? (sample.forkLeftHalfW ?? 50) : (sample.forkRightHalfW ?? 50);
+    x = branchCenter + (ent.xRatio - 0.5) * (branchHalf * 2);
   } else {
     x = sample.centerX + (ent.xRatio - 0.5) * (sample.outerHalfWidth * 2);
   }
@@ -322,7 +486,8 @@ export function drawGrassAndRoad(
   geo: RoadGeometry,
   segments: RoadSegment[],
   scrollDistance: number,
-  time = 0
+  time = 0,
+  goalWorldY: number | null = null
 ) {
   const { width, height, roadWidth } = geo;
   const t = APP_DATA.theme;
@@ -349,10 +514,10 @@ export function drawGrassAndRoad(
   const samples: { y: number; worldY: number; s: RoadSample }[] = [];
   for (let y = -step * 2; y <= height + step * 2; y += step) {
     const worldY = scrollDistance + (geo.vehicleY - y);
-    samples.push({ y, worldY, s: getRoadSampleAtWorldY(segments, worldY, geo) });
+    samples.push({ y, worldY, s: getRoadSampleAtWorldY(segments, worldY, geo, goalWorldY) });
   }
 
-  // ちいさな くさの け（海・高架区間では非表示）
+  // ちいさな くさの け（海・高架区間およびスタート・ゴール建物エリアでは非表示）
   ctx.strokeStyle = t.grassTuft;
   ctx.lineWidth = 2;
   ctx.lineCap = 'round';
@@ -362,15 +527,25 @@ export function drawGrassAndRoad(
   for (let wy = tuftWorldStart; wy <= tuftWorldEnd; wy += tuftStep) {
     const sy = worldYToScreenY(wy, scrollDistance, geo);
     if (sy < -30 || sy > height + 30) continue;
-    const s = getRoadSampleAtWorldY(segments, wy, geo);
+    const s = getRoadSampleAtWorldY(segments, wy, geo, goalWorldY);
     if (s.bridgeAmount > 0.25 || s.overpassAmount > 0.25) continue;
+    const hideForStart = segments.length > 0 && wy > -120 && wy < 460;
+    const hideForGoal =
+      segments.length > 0 && goalWorldY !== null && wy > goalWorldY - 140 && wy < goalWorldY + 420;
+    if (hideForStart || hideForGoal) continue;
     const outerHalf = getRoadOuterHalfWidth(s, geo) + soilW + 22;
     const rowIdx = Math.round(wy / tuftStep);
     for (let i = 0; i < 4; i++) {
       const jitter = Math.sin(rowIdx * 1.7 + i * 3.1) * 18;
       const dist = outerHalf + 20 + i * 68 + jitter;
-      const lx = s.centerX - dist;
-      const rx = s.centerX + dist;
+      const lx =
+        s.forkLeftCenterX !== undefined
+          ? s.forkLeftCenterX - (s.forkLeftHalfW ?? 50) - soilW - 42 - i * 68 - jitter
+          : s.centerX - dist;
+      const rx =
+        s.forkRightCenterX !== undefined
+          ? s.forkRightCenterX + (s.forkRightHalfW ?? 50) + soilW + 42 + i * 68 + jitter
+          : s.centerX + dist;
       if (lx > 10 && lx < width - 10) drawGrassTuft(ctx, lx, sy + (i % 2) * 26);
       if (rx > 10 && rx < width - 10) drawGrassTuft(ctx, rx, sy + ((i + 1) % 2) * 32);
     }
@@ -475,78 +650,111 @@ export function drawGrassAndRoad(
     }
   });
 
-  // ① 外側の つち（通常道路）/ らんかん土台（橋・高架）
-  ctx.fillStyle = t.soil;
-  ctx.beginPath();
-  for (let i = 0; i < samples.length; i++) {
-    const p = samples[i];
-    const hw = getRoadOuterHalfWidth(p.s, geo) + soilW;
-    const x = p.s.centerX - hw;
-    if (i === 0) ctx.moveTo(x, p.y);
-    else ctx.lineTo(x, p.y);
+  // 画面上から下までの「1本道」サンプル区間だけを 連続リボンで 描画（分かれ道の分離区間は別描画！）
+  const isInForkSplit = (p: { s: RoadSample }) => p.s.forkLeftCenterX !== undefined && p.s.forkIslandAmount > 0;
+  const ribbonRuns: { y: number; worldY: number; s: RoadSample }[][] = [];
+  let curRun: { y: number; worldY: number; s: RoadSample }[] = [];
+  for (let idx = 0; idx < samples.length; idx++) {
+    const p = samples[idx];
+    if (!isInForkSplit(p)) {
+      curRun.push(p);
+    } else if (curRun.length > 0) {
+      // つなぎ目の すきま防止に 1サンプルだけ 重ねる
+      curRun.push(p);
+      ribbonRuns.push(curRun);
+      curRun = [];
+    }
   }
-  for (let i = samples.length - 1; i >= 0; i--) {
-    const p = samples[i];
-    const hw = getRoadOuterHalfWidth(p.s, geo) + soilW;
-    const x = p.s.centerX + hw;
-    ctx.lineTo(x, p.y);
-  }
-  ctx.closePath();
-  ctx.fill();
+  if (curRun.length > 0) ribbonRuns.push(curRun);
 
-  // つちの そとわく（インク線）
-  ctx.strokeStyle = '#6a5b47';
-  ctx.lineWidth = 2.6;
-  ctx.beginPath();
-  for (let i = 0; i < samples.length; i++) {
-    const p = samples[i];
-    const hw = getRoadOuterHalfWidth(p.s, geo) + soilW;
-    if (i === 0) ctx.moveTo(p.s.centerX - hw, p.y);
-    else ctx.lineTo(p.s.centerX - hw, p.y);
-  }
-  ctx.stroke();
-  ctx.beginPath();
-  for (let i = 0; i < samples.length; i++) {
-    const p = samples[i];
-    const hw = getRoadOuterHalfWidth(p.s, geo) + soilW;
-    if (i === 0) ctx.moveTo(p.s.centerX + hw, p.y);
-    else ctx.lineTo(p.s.centerX + hw, p.y);
-  }
-  ctx.stroke();
+  // ① 外側の つち（1本道区間）
+  ribbonRuns.forEach((run) => {
+    if (run.length < 2) return;
+    ctx.fillStyle = t.soil;
+    ctx.beginPath();
+    for (let i = 0; i < run.length; i++) {
+      const p = run[i];
+      const hw = getRoadOuterHalfWidth(p.s, geo) + soilW;
+      if (i === 0) ctx.moveTo(p.s.centerX - hw, p.y);
+      else ctx.lineTo(p.s.centerX - hw, p.y);
+    }
+    for (let i = run.length - 1; i >= 0; i--) {
+      const p = run[i];
+      const hw = getRoadOuterHalfWidth(p.s, geo) + soilW;
+      ctx.lineTo(p.s.centerX + hw, p.y);
+    }
+    ctx.closePath();
+    ctx.fill();
 
-  // ② あすふぁると（リボン）
-  ctx.fillStyle = t.asphalt;
-  ctx.beginPath();
-  for (let i = 0; i < samples.length; i++) {
-    const p = samples[i];
-    const hw = getRoadOuterHalfWidth(p.s, geo);
-    if (i === 0) ctx.moveTo(p.s.centerX - hw, p.y);
-    else ctx.lineTo(p.s.centerX - hw, p.y);
-  }
-  for (let i = samples.length - 1; i >= 0; i--) {
-    const p = samples[i];
-    const hw = getRoadOuterHalfWidth(p.s, geo);
-    ctx.lineTo(p.s.centerX + hw, p.y);
-  }
-  ctx.closePath();
-  ctx.fill();
+    // つちの そとわく（インク線）
+    ctx.strokeStyle = '#6a5b47';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    for (let i = 0; i < run.length; i++) {
+      const p = run[i];
+      const hw = getRoadOuterHalfWidth(p.s, geo) + soilW;
+      if (i === 0) ctx.moveTo(p.s.centerX - hw, p.y);
+      else ctx.lineTo(p.s.centerX - hw, p.y);
+    }
+    ctx.stroke();
+    ctx.beginPath();
+    for (let i = 0; i < run.length; i++) {
+      const p = run[i];
+      const hw = getRoadOuterHalfWidth(p.s, geo) + soilW;
+      if (i === 0) ctx.moveTo(p.s.centerX + hw, p.y);
+      else ctx.lineTo(p.s.centerX + hw, p.y);
+    }
+    ctx.stroke();
 
-  // さわやかな あすふぁるとの つぶつぶ（中央分離帯の上には描かない！）
+    // ② あすふぁると（リボン）
+    ctx.fillStyle = t.asphalt;
+    ctx.beginPath();
+    for (let i = 0; i < run.length; i++) {
+      const p = run[i];
+      const hw = getRoadOuterHalfWidth(p.s, geo);
+      if (i === 0) ctx.moveTo(p.s.centerX - hw, p.y);
+      else ctx.lineTo(p.s.centerX - hw, p.y);
+    }
+    for (let i = run.length - 1; i >= 0; i--) {
+      const p = run[i];
+      const hw = getRoadOuterHalfWidth(p.s, geo);
+      ctx.lineTo(p.s.centerX + hw, p.y);
+    }
+    ctx.closePath();
+    ctx.fill();
+  });
+
+  // ①-b 合流しない Y字分かれ道（2本の べつべつの 道路として 描画！）
+  segments.forEach((seg) => {
+    if (seg.kind !== 'fork') return;
+    const yBottom = worldYToScreenY(seg.startY, scrollDistance, geo);
+    const yTop = worldYToScreenY(seg.endY, scrollDistance, geo);
+    if (yBottom < -120 || yTop > height + 120) return;
+    drawDivergingForkSegment(
+      ctx,
+      geo,
+      seg,
+      scrollDistance,
+      soilW,
+      shoulderInset,
+      lineW,
+      laneLineW
+    );
+  });
+
+  // さわやかな あすふぁるとの つぶつぶ（1本道区間のみ）
   const speckStep = 140;
   const speckStart = Math.floor((scrollDistance - height) / speckStep) * speckStep;
   const speckEnd = scrollDistance + height + speckStep;
   for (let wy = speckStart; wy <= speckEnd; wy += speckStep) {
     const rowIdx = Math.round(wy / speckStep);
-    const s = getRoadSampleAtWorldY(segments, wy, geo);
+    const s = getRoadSampleAtWorldY(segments, wy, geo, goalWorldY);
+    if (s.forkLeftCenterX !== undefined && s.forkIslandAmount > 0) continue;
     const syBase = worldYToScreenY(wy, scrollDistance, geo);
     for (let k = 0; k < 5; k++) {
       const frac = ((((k * 97 + rowIdx * 53) % 100) + 100) % 100) / 100;
       const hw = getRoadOuterHalfWidth(s, geo) - 14;
       const px = s.centerX + (frac - 0.5) * 2 * hw;
-      // 分かれ道の中央島に重なる粒を除外
-      if (s.islandHalfWidth > 0 && Math.abs(px - s.centerX) < s.islandHalfWidth + shoulderInset + 10) {
-        continue;
-      }
       const py = syBase + ((k * 37) % speckStep) - speckStep / 2;
       ctx.fillStyle = k % 2 === 0 ? t.asphaltSpeckLight : t.asphaltSpeckDark;
       ctx.beginPath();
@@ -584,7 +792,6 @@ export function drawGrassAndRoad(
     const rightRailX = geo.width / 2 + roadWidth / 2 - 2;
 
     if (seg.kind === 'seaBridge') {
-      // クリームと あかの かわいらしい 海の橋の てすり
       ctx.fillStyle = '#fff5df';
       ctx.strokeStyle = t.ink;
       ctx.lineWidth = 2.4;
@@ -604,7 +811,6 @@ export function drawGrassAndRoad(
         ctx.strokeRect(rightRailX - 2, sy - 6, railW + 4, 12);
       }
     } else {
-      // コンクリート＆やわらかグレーの 高架道路ガードレール
       ctx.fillStyle = '#e7e4dc';
       ctx.strokeStyle = '#5f5b52';
       ctx.lineWidth = 2.4;
@@ -613,7 +819,6 @@ export function drawGrassAndRoad(
       ctx.fillRect(rightRailX - 2, railTop, railW + 4, railH);
       ctx.strokeRect(rightRailX - 2, railTop, railW + 4, railH);
 
-      // 照明ポール（ちいさな あかり）
       const lampStep = 148;
       for (let wy = seg.startY + 40; wy < seg.endY - 40; wy += lampStep) {
         const sy = worldYToScreenY(wy, scrollDistance, geo);
@@ -629,45 +834,33 @@ export function drawGrassAndRoad(
     }
   });
 
-  // ③ 外側の しろせん
+  // ③ 外側の しろせん（1本道区間のみ）
   ctx.strokeStyle = t.roadLine;
   ctx.lineWidth = lineW;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  ctx.beginPath();
-  for (let i = 0; i < samples.length; i++) {
-    const p = samples[i];
-    const hw = getRoadOuterHalfWidth(p.s, geo) - shoulderInset;
-    if (i === 0) ctx.moveTo(p.s.centerX - hw, p.y);
-    else ctx.lineTo(p.s.centerX - hw, p.y);
-  }
-  ctx.stroke();
-
-  ctx.beginPath();
-  for (let i = 0; i < samples.length; i++) {
-    const p = samples[i];
-    const hw = getRoadOuterHalfWidth(p.s, geo) - shoulderInset;
-    if (i === 0) ctx.moveTo(p.s.centerX + hw, p.y);
-    else ctx.lineTo(p.s.centerX + hw, p.y);
-  }
-  ctx.stroke();
-
-  // ④ 分かれ道（フォーク）の まんなかの 草むら アイランド（まるい先端で きれいにつなぐ！）
-  let i = 0;
-  while (i < samples.length) {
-    if (samples[i].s.islandHalfWidth > 0.8) {
-      const startIdx = i;
-      while (i < samples.length && samples[i].s.islandHalfWidth > 0.8) {
-        i++;
-      }
-      const endIdx = i - 1;
-      drawForkIsland(ctx, samples.slice(startIdx, endIdx + 1), soilW, shoulderInset, lineW);
-    } else {
-      i++;
+  ribbonRuns.forEach((run) => {
+    if (run.length < 2) return;
+    ctx.beginPath();
+    for (let i = 0; i < run.length; i++) {
+      const p = run[i];
+      const hw = getRoadOuterHalfWidth(p.s, geo) - shoulderInset;
+      if (i === 0) ctx.moveTo(p.s.centerX - hw, p.y);
+      else ctx.lineTo(p.s.centerX - hw, p.y);
     }
-  }
+    ctx.stroke();
 
-  // ⑤ しゃせんの てんせん（通常は3車線・分岐中は各ルートの真ん中1本線）
+    ctx.beginPath();
+    for (let i = 0; i < run.length; i++) {
+      const p = run[i];
+      const hw = getRoadOuterHalfWidth(p.s, geo) - shoulderInset;
+      if (i === 0) ctx.moveTo(p.s.centerX + hw, p.y);
+      else ctx.lineTo(p.s.centerX + hw, p.y);
+    }
+    ctx.stroke();
+  });
+
+  // ⑤ しゃせんの てんせん（通常3車線区間のみ。分かれ道の点線は drawDivergingForkSegment が描画）
   const dashLen = 44;
   const dashGap = 46;
   const period = dashLen + dashGap;
@@ -676,36 +869,23 @@ export function drawGrassAndRoad(
 
   ctx.lineCap = 'round';
   for (let wy = dashStartWorld; wy <= dashEndWorld; wy += period) {
-    const sMid = getRoadSampleAtWorldY(segments, wy + dashLen / 2, geo);
+    const sMid = getRoadSampleAtWorldY(segments, wy + dashLen / 2, geo, goalWorldY);
+    if (sMid.forkAmount > 0.08) continue;
     const y1 = worldYToScreenY(wy, scrollDistance, geo);
     const y2 = worldYToScreenY(wy + dashLen, scrollDistance, geo);
-    const s1 = getRoadSampleAtWorldY(segments, wy, geo);
-    const s2 = getRoadSampleAtWorldY(segments, wy + dashLen, geo);
+    const s1 = getRoadSampleAtWorldY(segments, wy, geo, goalWorldY);
+    const s2 = getRoadSampleAtWorldY(segments, wy + dashLen, geo, goalWorldY);
 
-    if (sMid.forkAmount < 0.14) {
-      // 通常道路の 2本の 点線（分岐のはじまりで すーっと フェードアウト）
-      const fade = 1 - sMid.forkAmount / 0.14;
-      ctx.globalAlpha = fade * 0.92;
+    const laneFade = Math.max(0, Math.min(1, (sMid.laneBlend - 0.32) / 0.45));
+    const forkFade = 1 - sMid.forkAmount / 0.08;
+    const alpha = forkFade * laneFade * 0.92;
+    if (alpha > 0.02) {
+      ctx.globalAlpha = alpha;
       ctx.strokeStyle = t.roadLine;
       ctx.lineWidth = laneLineW;
       for (const laneFrac of [-1 / 6, 1 / 6]) {
-        const x1 = s1.centerX + geo.roadWidth * laneFrac;
-        const x2 = s2.centerX + geo.roadWidth * laneFrac;
-        ctx.beginPath();
-        ctx.moveTo(x1, y1);
-        ctx.lineTo(x2, y2);
-        ctx.stroke();
-      }
-      ctx.globalAlpha = 1;
-    } else if (sMid.forkIslandAmount > 0.35) {
-      // 分かれ道の中の 各ルート真ん中の 点線
-      const fade = Math.min(1, (sMid.forkIslandAmount - 0.35) / 0.35);
-      ctx.globalAlpha = fade * 0.88;
-      ctx.strokeStyle = t.roadLine;
-      ctx.lineWidth = Math.max(4.5, laneLineW * 0.82);
-      for (const dir of [-1, 1]) {
-        const x1 = s1.centerX + dir * s1.branchSpread;
-        const x2 = s2.centerX + dir * s2.branchSpread;
+        const x1 = s1.centerX + s1.outerHalfWidth * 2 * laneFrac;
+        const x2 = s2.centerX + s2.outerHalfWidth * 2 * laneFrac;
         ctx.beginPath();
         ctx.moveTo(x1, y1);
         ctx.lineTo(x2, y2);
@@ -769,145 +949,154 @@ function drawMiniHouse(ctx: CanvasRenderingContext2D, x: number, y: number, roof
   ctx.restore();
 }
 
-/** 橋・高架道路などの やさしい いりぐち かんばん */
-export function drawStructureSign(
+/**
+ * 合流しない Y字分かれ道（選んだ道だけ中央へまっすぐ続き、選ばなかった道はそのまま画面外へ分かれて消える！）
+ */
+function drawDivergingForkSegment(
   ctx: CanvasRenderingContext2D,
-  centerX: number,
-  y: number,
-  label: string,
-  accent: 'sea' | 'sky'
-) {
-  const ink = APP_DATA.theme.ink;
-  ctx.save();
-  ctx.translate(centerX, y);
-  ctx.fillStyle = accent === 'sea' ? '#e3f7ff' : '#f4f0e4';
-  ctx.strokeStyle = accent === 'sea' ? '#2c7ea8' : '#6e6252';
-  ctx.lineWidth = 2.8;
-  drawRoundedRect(ctx, -66, -16, 132, 30, 14);
-  ctx.fill();
-  ctx.stroke();
-
-  ctx.fillStyle = ink;
-  ctx.font = '800 14px "M PLUS Rounded 1c", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(label, 0, -1);
-  ctx.restore();
-}
-
-function drawForkIsland(
-  ctx: CanvasRenderingContext2D,
-  slice: { y: number; worldY: number; s: RoadSample }[],
+  geo: RoadGeometry,
+  seg: RoadSegment,
+  scrollDistance: number,
   soilW: number,
   shoulderInset: number,
-  lineW: number
+  lineW: number,
+  laneLineW: number
 ) {
-  if (slice.length < 3) return;
   const t = APP_DATA.theme;
+  const len = Math.max(1, seg.endY - seg.startY);
+  const splitWorldY = seg.startY + len * 0.24;
+  const sampleStep = 18;
+  const pts: { wy: number; sy: number; f: ForkBranchState }[] = [];
 
-  // 先端と後端をぴったり 0 に閉じて 尖り・二重線・段差をゼロにする
-  const buildClosedPath = (extraWidth: number) => {
+  for (let wy = splitWorldY - sampleStep; wy <= seg.endY + sampleStep; wy += sampleStep) {
+    const clampedWy = Math.min(seg.endY, Math.max(splitWorldY, wy));
+    const sy = worldYToScreenY(clampedWy, scrollDistance, geo);
+    const f = getForkBranchState(seg, clampedWy, geo);
+    pts.push({ wy: clampedWy, sy, f });
+    if (clampedWy >= seg.endY) break;
+  }
+  if (pts.length < 2) return;
+
+  const drawRibbonFill = (
+    color: string,
+    getCx: (f: ForkBranchState) => number,
+    getHw: (f: ForkBranchState) => number
+  ) => {
+    ctx.fillStyle = color;
     ctx.beginPath();
-    for (let i = 0; i < slice.length; i++) {
-      const p = slice[i];
-      const ihw = p.s.islandHalfWidth + extraWidth;
-      if (i === 0) ctx.moveTo(p.s.centerX - ihw, p.y);
-      else ctx.lineTo(p.s.centerX - ihw, p.y);
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      const x = getCx(p.f) - getHw(p.f);
+      if (i === 0) ctx.moveTo(x, p.sy);
+      else ctx.lineTo(x, p.sy);
     }
-    // 末端のまるみキャップ（下側先端）
-    const last = slice[slice.length - 1];
-    if (extraWidth > 0) {
-      ctx.arc(last.s.centerX, last.y, last.s.islandHalfWidth + extraWidth, Math.PI, 0, true);
-    }
-    for (let i = slice.length - 1; i >= 0; i--) {
-      const p = slice[i];
-      const ihw = p.s.islandHalfWidth + extraWidth;
-      ctx.lineTo(p.s.centerX + ihw, p.y);
-    }
-    // 先端のまるみキャップ（上側先端）
-    const first = slice[0];
-    if (extraWidth > 0) {
-      ctx.arc(first.s.centerX, first.y, first.s.islandHalfWidth + extraWidth, 0, Math.PI, true);
+    for (let i = pts.length - 1; i >= 0; i--) {
+      const p = pts[i];
+      const x = getCx(p.f) + getHw(p.f);
+      ctx.lineTo(x, p.sy);
     }
     ctx.closePath();
+    ctx.fill();
+  };
+
+  const drawEdgeStroke = (
+    color: string,
+    lw: number,
+    getX: (f: ForkBranchState) => number
+  ) => {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    for (let i = 0; i < pts.length; i++) {
+      const x = getX(pts[i].f);
+      if (i === 0) ctx.moveTo(x, pts[i].sy);
+      else ctx.lineTo(x, pts[i].sy);
+    }
+    ctx.stroke();
   };
 
   ctx.save();
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
 
-  // ① 外周の 白線（アスファルト側にくっきり 1本・交差なし）
-  buildClosedPath(shoulderInset);
+  // ① 両ルートの つち べーす
+  drawRibbonFill(t.soil, (f) => f.leftCenterX, (f) => f.leftHalfW + soilW);
+  drawRibbonFill(t.soil, (f) => f.rightCenterX, (f) => f.rightHalfW + soilW);
+
+  // ② 両ルートの あすふぁると べーす（下の広い1本道に ぴったり 重なる！）
+  drawRibbonFill(t.asphalt, (f) => f.leftCenterX, (f) => f.leftHalfW);
+  drawRibbonFill(t.asphalt, (f) => f.rightCenterX, (f) => f.rightHalfW);
+
+  // ③ 外側インク線（左道の左端・右道の右端）
+  drawEdgeStroke('#6a5b47', 2.6, (f) => f.leftCenterX - f.leftHalfW - soilW);
+  drawEdgeStroke('#6a5b47', 2.6, (f) => f.rightCenterX + f.rightHalfW + soilW);
+
+  // ④ 内側インク線（Y字の Vの字 — 上に向かって ずっと 開いたまま！）
+  drawEdgeStroke('#6a5b47', 2.6, (f) => f.leftCenterX + f.leftHalfW + soilW);
+  drawEdgeStroke('#6a5b47', 2.6, (f) => f.rightCenterX - f.rightHalfW - soilW);
+
+  // ⑤ 外側の しろせん
+  drawEdgeStroke(t.roadLine, lineW, (f) => f.leftCenterX - f.leftHalfW + shoulderInset);
+  drawEdgeStroke(t.roadLine, lineW, (f) => f.rightCenterX + f.rightHalfW - shoulderInset);
+
+  // ⑥ 内側の しろせん（V字の まるみ 先端で きれいにつなぐ！）
+  const nose = pts[0];
+  const noseLeftX = nose.f.leftCenterX + nose.f.leftHalfW - shoulderInset;
+  const noseRightX = nose.f.rightCenterX - nose.f.rightHalfW + shoulderInset;
   ctx.strokeStyle = t.roadLine;
-  ctx.lineWidth = lineW * 0.92;
+  ctx.lineWidth = lineW * 0.94;
+  ctx.beginPath();
+  for (let i = pts.length - 1; i >= 0; i--) {
+    const x = pts[i].f.leftCenterX + pts[i].f.leftHalfW - shoulderInset;
+    if (i === pts.length - 1) ctx.moveTo(x, pts[i].sy);
+    else ctx.lineTo(x, pts[i].sy);
+  }
+  ctx.quadraticCurveTo((noseLeftX + noseRightX) / 2, nose.sy + 18, noseRightX, nose.sy);
+  for (let i = 1; i < pts.length; i++) {
+    const x = pts[i].f.rightCenterX - pts[i].f.rightHalfW + shoulderInset;
+    ctx.lineTo(x, pts[i].sy);
+  }
   ctx.stroke();
 
-  // ② つち（丸みのある外周）— 先に白線を引いたので 継ぎ目が絶対にかぶらない！
-  buildClosedPath(0);
-  ctx.fillStyle = t.soil;
+  // ⑦ 分岐先端（草の くさび の すぐ手前）を なめらかな アスファルト三角で まるく つなぐ
+  ctx.fillStyle = t.asphalt;
+  ctx.beginPath();
+  ctx.moveTo(noseLeftX - 4, nose.sy + 2);
+  ctx.lineTo(noseRightX + 4, nose.sy + 2);
+  ctx.lineTo(noseRightX + 4, nose.sy + 24);
+  ctx.lineTo(noseLeftX - 4, nose.sy + 24);
+  ctx.closePath();
   ctx.fill();
 
-  // ③ 内側の 草むら（つちの内側にきれいに収める）
-  ctx.beginPath();
-  let grassStarted = false;
-  for (let i = 0; i < slice.length; i++) {
-    const p = slice[i];
-    const ihw = p.s.islandHalfWidth - soilW * 0.6;
-    if (ihw <= 0.5) continue;
-    if (!grassStarted) {
-      ctx.moveTo(p.s.centerX - ihw, p.y);
-      grassStarted = true;
-    } else {
-      ctx.lineTo(p.s.centerX - ihw, p.y);
-    }
-  }
-  if (grassStarted) {
-    for (let i = slice.length - 1; i >= 0; i--) {
-      const p = slice[i];
-      const ihw = p.s.islandHalfWidth - soilW * 0.6;
-      if (ihw <= 0.5) continue;
-      ctx.lineTo(p.s.centerX + ihw, p.y);
-    }
-    ctx.closePath();
-    ctx.fillStyle = t.grassEdge;
-    ctx.fill();
-  }
+  // ⑧ 各ルートの 真ん中の 白い 点線
+  const dashLen = 44;
+  const dashGap = 46;
+  const period = dashLen + dashGap;
+  const startD = Math.ceil((splitWorldY + 60) / period) * period;
+  ctx.strokeStyle = t.roadLine;
+  ctx.lineWidth = Math.max(4.5, laneLineW * 0.85);
 
-  // ④ つちの外枠インク線を さいごに 1回だけ ぐるっと 描く
-  buildClosedPath(0);
-  ctx.strokeStyle = '#6a5b47';
-  ctx.lineWidth = 2.6;
-  ctx.stroke();
+  for (let wy = startD; wy < seg.endY - 24; wy += period) {
+    const y1 = worldYToScreenY(wy, scrollDistance, geo);
+    const y2 = worldYToScreenY(Math.min(seg.endY, wy + dashLen), scrollDistance, geo);
+    if (y1 < -40 || y2 > geo.height + 40) continue;
+    const f1 = getForkBranchState(seg, wy, geo);
+    const f2 = getForkBranchState(seg, Math.min(seg.endY, wy + dashLen), geo);
+    const fade = Math.min(1, (wy - (splitWorldY + 40)) / 90);
+    ctx.globalAlpha = fade * 0.88;
 
-  // ⑤ 真ん中に かわいい ちいさい お花
-  for (let i = 4; i < slice.length - 4; i += 6) {
-    const p = slice[i];
-    const ihw = p.s.islandHalfWidth - soilW * 0.65;
-    if (ihw > 11) {
-      drawIslandDaisy(ctx, p.s.centerX, p.y);
-    }
-  }
-
-  ctx.restore();
-}
-
-function drawIslandDaisy(ctx: CanvasRenderingContext2D, x: number, y: number) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.fillStyle = '#fffdf7';
-  ctx.strokeStyle = APP_DATA.theme.ink;
-  ctx.lineWidth = 1.4;
-  for (let i = 0; i < 5; i++) {
-    const a = (i / 5) * Math.PI * 2;
     ctx.beginPath();
-    ctx.arc(Math.cos(a) * 4.5, Math.sin(a) * 4.5, 3, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.moveTo(f1.leftCenterX, y1);
+    ctx.lineTo(f2.leftCenterX, y2);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(f1.rightCenterX, y1);
+    ctx.lineTo(f2.rightCenterX, y2);
+    ctx.stroke();
   }
-  ctx.fillStyle = '#ffcf48';
-  ctx.beginPath();
-  ctx.arc(0, 0, 3.3, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
+
+  ctx.globalAlpha = 1;
   ctx.restore();
 }
 
@@ -1133,18 +1322,38 @@ export function drawSideProp(
   segments: RoadSegment[],
   scrollDistance: number,
   prop: SideProp,
-  time: number
+  time: number,
+  goalWorldY: number | null = null
 ) {
   const y = worldYToScreenY(prop.worldY, scrollDistance, geo);
   if (y < -120 || y > geo.height + 120) return;
-  const s = getRoadSampleAtWorldY(segments, prop.worldY, geo);
+  // スタート地点・ゴール地点の 左右どちらの建物エリアにも 木・花を重ねない
+  if (segments.length > 0) {
+    if (prop.worldY > -120 && prop.worldY < 470) return;
+    if (goalWorldY !== null && prop.worldY > goalWorldY - 140 && prop.worldY < goalWorldY + 430) {
+      return;
+    }
+    // 分かれ道の イラスト看板の すぐ後ろに 木をかぶせない
+    const nearForkSign = segments.some(
+      (seg) =>
+        seg.kind === 'fork' &&
+        prop.worldY > seg.startY + 40 &&
+        prop.worldY < seg.startY + 520
+    );
+    if (nearForkSign) return;
+  }
+  const s = getRoadSampleAtWorldY(segments, prop.worldY, geo, goalWorldY);
   // 海の橋や高架道路の上には 木や花を 描かない
   if (s.bridgeAmount > 0.15 || s.overpassAmount > 0.15) return;
   const outerHalf = getRoadOuterHalfWidth(s, geo);
   const x =
     prop.side === 'left'
-      ? s.centerX - outerHalf - prop.offsetX
-      : s.centerX + outerHalf + prop.offsetX;
+      ? (s.forkLeftCenterX !== undefined
+          ? s.forkLeftCenterX - (s.forkLeftHalfW ?? 50)
+          : s.centerX - outerHalf) - prop.offsetX
+      : (s.forkRightCenterX !== undefined
+          ? s.forkRightCenterX + (s.forkRightHalfW ?? 50)
+          : s.centerX + outerHalf) + prop.offsetX;
 
   const ink = APP_DATA.theme.ink;
   const sway = Math.sin(time * 1.6 + prop.seed) * 0.025;
@@ -1600,6 +1809,72 @@ export function drawSleepingRock(
   ctx.restore();
 }
 
+/** どうろじょうに おく かそくたいる（ふむと 0.5びょう 2ばいすぴーど！） */
+export function drawBoostPad(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  time: number,
+  seed: number
+) {
+  const pulse = 0.5 + 0.5 * Math.sin(time * 8 + seed);
+  const hw = width / 2;
+  const hh = height / 2;
+
+  ctx.save();
+  ctx.translate(x, y);
+
+  // やわらかな そとがわの ひかり
+  const glow = ctx.createRadialGradient(0, 0, hw * 0.25, 0, 0, Math.max(hw, hh) * 1.45);
+  glow.addColorStop(0, `rgba(64, 224, 255, ${0.45 + pulse * 0.25})`);
+  glow.addColorStop(0.55, `rgba(255, 224, 72, ${0.22 + pulse * 0.16})`);
+  glow.addColorStop(1, 'rgba(64, 224, 255, 0)');
+  ctx.fillStyle = glow;
+  drawRoundedRect(ctx, -hw * 1.35, -hh * 1.25, width * 1.35, height * 1.25, 24);
+  ctx.fill();
+
+  // かそくたいるの どだい
+  const padGrad = ctx.createLinearGradient(0, hh, 0, -hh);
+  padGrad.addColorStop(0, '#1e5078');
+  padGrad.addColorStop(0.5, '#1fa2d9');
+  padGrad.addColorStop(1, '#36e0f0');
+  ctx.fillStyle = padGrad;
+  ctx.strokeStyle = '#fff5ad';
+  ctx.lineWidth = 4;
+  drawRoundedRect(ctx, -hw, -hh, width, height, 14);
+  ctx.fill();
+  ctx.stroke();
+
+  // そとわく（えほんふう いんく）
+  ctx.strokeStyle = APP_DATA.theme.ink;
+  ctx.lineWidth = 2.4;
+  drawRoundedRect(ctx, -hw, -hh, width, height, 14);
+  ctx.stroke();
+
+  // 上に ながれる 3つの くっきり やじるし（>>>）
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  const wave = (time * 8.5 + seed) % 3;
+  for (let i = 0; i < 3; i++) {
+    const cy = hh * 0.56 - i * (height * 0.28);
+    const dist = Math.min(Math.abs(wave - i), 3 - Math.abs(wave - i));
+    const lit = Math.max(0, 1 - dist * 1.15);
+    ctx.strokeStyle = lit > 0.35 ? '#fffdf0' : '#ffe459';
+    ctx.globalAlpha = 0.5 + lit * 0.5;
+    ctx.lineWidth = 6.5 + lit * 2.5;
+    ctx.beginPath();
+    ctx.moveTo(-hw * 0.58, cy + 10);
+    ctx.lineTo(0, cy - 10);
+    ctx.lineTo(hw * 0.58, cy + 10);
+    ctx.stroke();
+  }
+
+  ctx.globalAlpha = 1;
+  ctx.restore();
+}
+
 export function drawPlayerVehicle(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -1611,22 +1886,88 @@ export function drawPlayerVehicle(
   tiltAngle: number,
   speedRatio: number,
   invincibleTimer: number,
-  time: number
+  time: number,
+  boostTimer = 0
 ) {
   const c: VehicleColorPalette = getColorById(colorId);
   const ink = APP_DATA.theme.ink;
 
   const blinkAlpha =
     invincibleTimer > 0 && Math.floor(invincibleTimer * 14) % 2 === 0 ? 0.55 : 1;
+  const isBoosting = boostTimer > 0;
+  const boostPower = isBoosting ? Math.min(1, boostTimer / 0.22) : 0;
 
   ctx.save();
-  ctx.translate(x, y);
+  ctx.translate(
+    x + (isBoosting ? Math.sin(time * 95) * 2.2 : 0),
+    y + (isBoosting ? Math.cos(time * 110) * 1.4 : 0)
+  );
   ctx.rotate(tiltAngle);
+  if (isBoosting) {
+    // ぐん！と 前へのびる 疾走ストレッチ
+    ctx.scale(1 - boostPower * 0.06, 1 + boostPower * 0.14);
+  }
   ctx.globalAlpha = blinkAlpha;
+
+  if (isBoosting) {
+    // どはでな たーぼ おーら ＆ まえからの 風の わっか
+    const auraGrad = ctx.createRadialGradient(0, h * 0.1, w * 0.18, 0, h * 0.1, h * 0.95);
+    auraGrad.addColorStop(0, 'rgba(255, 250, 175, 0.55)');
+    auraGrad.addColorStop(0.5, 'rgba(66, 224, 255, 0.34)');
+    auraGrad.addColorStop(1, 'rgba(66, 224, 255, 0)');
+    ctx.fillStyle = auraGrad;
+    ctx.beginPath();
+    ctx.ellipse(0, h * 0.08, w * 0.92, h * 0.85, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // まわりの しっぷう ういんどらいん
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-w * 0.68, h * 0.26);
+    ctx.quadraticCurveTo(-w * 0.6, -h * 0.38, 0, -h * 0.62);
+    ctx.quadraticCurveTo(w * 0.6, -h * 0.38, w * 0.68, h * 0.26);
+    ctx.stroke();
+
+    // うしろから ふきだす 豪快な ジェットえんじんの ほのお！
+    const flameFlicker = 0.82 + Math.sin(time * 80) * 0.28;
+    const offsets = vehicle.id === 'bike' ? [0] : [-w * 0.24, w * 0.24];
+    offsets.forEach((fx, idx) => {
+      const fLen = h * (0.52 + (idx % 2) * 0.08) * flameFlicker;
+      const fw = vehicle.id === 'bike' ? w * 0.34 : w * 0.22;
+      const startY = h * 0.45;
+      // そとがわ：おれんじ
+      ctx.fillStyle = '#ff6b2b';
+      ctx.beginPath();
+      ctx.moveTo(fx - fw, startY);
+      ctx.quadraticCurveTo(fx - fw * 0.6, startY + fLen * 0.72, fx, startY + fLen);
+      ctx.quadraticCurveTo(fx + fw * 0.6, startY + fLen * 0.72, fx + fw, startY);
+      ctx.closePath();
+      ctx.fill();
+      // なか：きいろ
+      ctx.fillStyle = '#ffe44d';
+      ctx.beginPath();
+      ctx.moveTo(fx - fw * 0.62, startY);
+      ctx.quadraticCurveTo(fx, startY + fLen * 0.8, fx + fw * 0.62, startY);
+      ctx.closePath();
+      ctx.fill();
+      // しん：みずいろ＋しろ
+      ctx.fillStyle = '#e8ffff';
+      ctx.beginPath();
+      ctx.moveTo(fx - fw * 0.32, startY);
+      ctx.lineTo(fx, startY + fLen * 0.45);
+      ctx.lineTo(fx + fw * 0.32, startY);
+      ctx.closePath();
+      ctx.fill();
+    });
+  }
 
   if (speedRatio > 0.2) {
     const streakAlpha = Math.min(0.65, (speedRatio - 0.15) * 0.72);
-    ctx.strokeStyle = `rgba(255, 255, 255, ${streakAlpha})`;
+    ctx.strokeStyle = isBoosting
+      ? 'rgba(255, 252, 210, 0.92)'
+      : `rgba(255, 255, 255, ${streakAlpha})`;
     ctx.lineWidth = 2.6;
     ctx.lineCap = 'round';
     const anim = (time * 16) % 1;
@@ -2016,3 +2357,63 @@ export function drawFloatingTexts(ctx: CanvasRenderingContext2D, texts: Floating
     ctx.restore();
   });
 }
+
+/** かそくちゅうに 画面いっぱいに はしる 豪快な しゅうちゅうせん・すぴーどらいん！ */
+export function drawBoostSpeedLines(
+  ctx: CanvasRenderingContext2D,
+  geo: RoadGeometry,
+  boostTimer: number,
+  maxDuration: number,
+  time: number
+) {
+  if (boostTimer <= 0) return;
+  const ratio = Math.min(1, boostTimer / Math.max(0.05, maxDuration));
+  const intensity = Math.min(1, ratio * 1.6);
+  const { width, height } = geo;
+
+  ctx.save();
+
+  // さゆうの ふちが きらめく 黄金＋みずいろの びゅーん びねっと
+  const leftGrad = ctx.createLinearGradient(0, 0, width * 0.24, 0);
+  leftGrad.addColorStop(0, `rgba(62, 224, 255, ${0.38 * intensity})`);
+  leftGrad.addColorStop(0.5, `rgba(255, 232, 86, ${0.14 * intensity})`);
+  leftGrad.addColorStop(1, 'rgba(255, 232, 86, 0)');
+  ctx.fillStyle = leftGrad;
+  ctx.fillRect(0, 0, width * 0.24, height);
+
+  const rightGrad = ctx.createLinearGradient(width, 0, width * 0.76, 0);
+  rightGrad.addColorStop(0, `rgba(62, 224, 255, ${0.38 * intensity})`);
+  rightGrad.addColorStop(0.5, `rgba(255, 232, 86, ${0.14 * intensity})`);
+  rightGrad.addColorStop(1, 'rgba(255, 232, 86, 0)');
+  ctx.fillStyle = rightGrad;
+  ctx.fillRect(width * 0.76, 0, width * 0.24, height);
+
+  // たてに すばやく ながれる 豪快な すぴーどらいん（まんがふう 疾走せん！）
+  ctx.lineCap = 'round';
+  const count = 20;
+  for (let i = 0; i < count; i++) {
+    const isLeft = i % 2 === 0;
+    const band = Math.floor(i / 2) / (count / 2);
+    const xBase = isLeft
+      ? width * (0.015 + band * 0.22)
+      : width * (0.985 - band * 0.22);
+    const speed = 2200 + (i % 5) * 420;
+    const lineLen = 140 + (i % 4) * 75;
+    const yHead = ((time * speed + i * 213) % (height + lineLen * 2)) - lineLen;
+
+    ctx.strokeStyle =
+      i % 3 === 0
+        ? `rgba(255, 255, 255, ${0.88 * intensity})`
+        : i % 3 === 1
+          ? `rgba(255, 235, 92, ${0.82 * intensity})`
+          : `rgba(88, 238, 255, ${0.78 * intensity})`;
+    ctx.lineWidth = 3 + (i % 3) * 2.2;
+    ctx.beginPath();
+    ctx.moveTo(xBase, yHead);
+    ctx.lineTo(xBase + (isLeft ? -3 : 3), yHead + lineLen);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+

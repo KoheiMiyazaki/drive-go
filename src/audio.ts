@@ -227,6 +227,51 @@ class SoundManager {
     osc.stop(now + 0.3);
   }
 
+  /** かそくたいるを ふんだときの びゅーん！たーぼ音 */
+  playBoost() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // ぐん！と あがる たーぼ すいーぷ
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(220, now);
+    osc.frequency.exponentialRampToValueAtTime(880, now + 0.22);
+    osc.frequency.exponentialRampToValueAtTime(1180, now + 0.45);
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(700, now);
+    filter.frequency.exponentialRampToValueAtTime(2600, now + 0.25);
+    filter.frequency.exponentialRampToValueAtTime(1200, now + 0.48);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.11, now + 0.03);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.52);
+
+    // きらっと ひかる こうおん あくせんと
+    const chime = ctx.createOscillator();
+    const cGain = ctx.createGain();
+    chime.type = 'triangle';
+    chime.frequency.setValueAtTime(784, now);
+    chime.frequency.exponentialRampToValueAtTime(1568, now + 0.2);
+    cGain.gain.setValueAtTime(0.001, now);
+    cGain.gain.linearRampToValueAtTime(0.12, now + 0.015);
+    cGain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    chime.connect(cGain);
+    cGain.connect(ctx.destination);
+    chime.start(now);
+    chime.stop(now + 0.3);
+  }
+
   /** そーっと ひびく くるまの エンジンおんを更新 */
   updateEngine(speedRatio: number, baseHz: number, active: boolean) {
     if (!this.enabled || !active || speedRatio <= 0.04) {

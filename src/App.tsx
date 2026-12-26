@@ -1,10 +1,17 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { soundManager } from './audio';
-import { GameCanvas, type GameMode, type SignalHudInfo } from './components/GameCanvas';
+import {
+  GameCanvas,
+  type ForkHintHudInfo,
+  type GameMode,
+  type GoalDistanceHudInfo,
+  type SignalHudInfo,
+} from './components/GameCanvas';
 import {
   AppleIcon,
   ArrowLeftHintIcon,
   ArrowRightHintIcon,
+  LocationMiniIcon,
   PauseIcon,
   PlayIcon,
   SoundOffIcon,
@@ -15,9 +22,12 @@ import {
   APP_DATA,
   getColorById,
   getCourseById,
+  getLocationById,
   getVehicleById,
+  pickRandomDestination,
   type ColorId,
   type CourseLengthId,
+  type LocationId,
   type ObstacleDensityId,
   type VehicleId,
 } from './gameData';
@@ -44,12 +54,27 @@ export function App() {
 
   const [score, setScore] = useState<number>(0);
   const [scorePopKey, setScorePopKey] = useState<number>(0);
-  const [remainingTime, setRemainingTime] = useState<number | null>(null);
+  const [startLocationId, setStartLocationId] = useState<LocationId>(() =>
+    pickRandomDestination()
+  );
+  const [goalLocationId, setGoalLocationId] = useState<LocationId>(() =>
+    pickRandomDestination()
+  );
+  const [goalDistanceInfo, setGoalDistanceInfo] = useState<GoalDistanceHudInfo | null>(null);
   const [signalInfo, setSignalInfo] = useState<SignalHudInfo | null>(null);
+  const [forkHint, setForkHint] = useState<ForkHintHudInfo | null>(null);
   const [showMoveHint, setShowMoveHint] = useState<boolean>(true);
   const [isNewRecord, setIsNewRecord] = useState<boolean>(false);
   const [endedByGoal, setEndedByGoal] = useState<boolean>(false);
   const [roundKey, setRoundKey] = useState<number>(1);
+  const [showDetailSettings, setShowDetailSettings] = useState<boolean>(false);
+
+  // 初期表示でスタートとゴールが同じ地点にならないように保証
+  useEffect(() => {
+    if (startLocationId === goalLocationId) {
+      setGoalLocationId(pickRandomDestination(startLocationId));
+    }
+  }, [startLocationId, goalLocationId]);
 
   useEffect(() => {
     soundManager.setEnabled(soundEnabled);
@@ -65,6 +90,7 @@ export function App() {
       soundEnabled,
       bestApples,
       totalApples,
+      defaultsVersion: 3,
     });
   }, [
     vehicleId,
@@ -107,6 +133,12 @@ export function App() {
     setCourseLengthId(id);
   }, []);
 
+  const handleToggleDetailSettings = useCallback(() => {
+    soundManager.unlock();
+    soundManager.playTap();
+    setShowDetailSettings((prev) => !prev);
+  }, []);
+
   const handleToggleSound = useCallback(() => {
     setSoundEnabled((prev) => {
       const next = !prev;
@@ -119,19 +151,49 @@ export function App() {
     });
   }, []);
 
+  const beginRound = useCallback(
+    (nextStart: LocationId, nextGoal: LocationId) => {
+      const course = getCourseById(courseLengthId);
+      setStartLocationId(nextStart);
+      setGoalLocationId(nextGoal);
+      setScore(0);
+      setIsNewRecord(false);
+      setEndedByGoal(false);
+      setGoalDistanceInfo(
+        course.goalDistancePx !== null
+          ? {
+              meters: Math.ceil(course.goalDistancePx / APP_DATA.roadEvents.pixelsPerMeter),
+              progress: 0,
+            }
+          : null
+      );
+      setSignalInfo(null);
+      setForkHint(null);
+      setShowMoveHint(true);
+      setRoundKey((k) => k + 1);
+      setMode('playing');
+    },
+    [courseLengthId]
+  );
+
   const startGame = useCallback(() => {
     soundManager.unlock();
     soundManager.playTap();
-    const course = getCourseById(courseLengthId);
-    setScore(0);
-    setIsNewRecord(false);
-    setEndedByGoal(false);
-    setRemainingTime(course.durationSeconds);
-    setSignalInfo(null);
-    setShowMoveHint(true);
-    setRoundKey((k) => k + 1);
-    setMode('playing');
-  }, [courseLengthId]);
+    const safeGoal =
+      goalLocationId === startLocationId
+        ? pickRandomDestination(startLocationId)
+        : goalLocationId;
+    beginRound(startLocationId, safeGoal);
+  }, [beginRound, startLocationId, goalLocationId]);
+
+  const handlePlayAgain = useCallback(() => {
+    soundManager.unlock();
+    soundManager.playTap();
+    // もういちど！のときは 到着した地点を次のスタートにして、新しいゴール地点をランダムに選ぶ
+    const nextStart = endedByGoal ? goalLocationId : pickRandomDestination();
+    const nextGoal = pickRandomDestination(nextStart);
+    beginRound(nextStart, nextGoal);
+  }, [beginRound, endedByGoal, goalLocationId]);
 
   const finishGame = useCallback(
     (finalScore: number, byGoal: boolean) => {
@@ -154,12 +216,16 @@ export function App() {
     setScorePopKey((k) => k + 1);
   }, []);
 
-  const handleTimeChange = useCallback((sec: number | null) => {
-    setRemainingTime(sec);
+  const handleGoalDistanceChange = useCallback((info: GoalDistanceHudInfo | null) => {
+    setGoalDistanceInfo(info);
   }, []);
 
   const handleSignalChange = useCallback((info: SignalHudInfo | null) => {
     setSignalInfo(info);
+  }, []);
+
+  const handleForkHintChange = useCallback((info: ForkHintHudInfo | null) => {
+    setForkHint(info);
   }, []);
 
   const handleTouchStateChange = useCallback((_touching: boolean, showHint: boolean) => {
@@ -190,12 +256,20 @@ export function App() {
     soundManager.unlock();
     soundManager.playTap();
     soundManager.stopEngine();
+    const nextStart = pickRandomDestination();
+    const nextGoal = pickRandomDestination(nextStart);
+    setStartLocationId(nextStart);
+    setGoalLocationId(nextGoal);
     setSignalInfo(null);
+    setForkHint(null);
     setMode('title');
   }, []);
 
   const currentVehicle = getVehicleById(vehicleId);
   const currentColor = getColorById(colorId);
+  const startLocation = getLocationById(startLocationId);
+  const goalLocation = getLocationById(goalLocationId);
+  const isEndless = getCourseById(courseLengthId).goalDistancePx === null;
 
   const isSignalGreen = signalInfo?.phase === 'green';
   const isSignalYellow = signalInfo?.phase === 'yellow';
@@ -226,10 +300,13 @@ export function App() {
         obstacleDensity={obstacleDensity}
         signalsEnabled={signalsEnabled}
         courseLengthId={courseLengthId}
+        startLocationId={startLocationId}
+        goalLocationId={goalLocationId}
         roundKey={roundKey}
         onScoreChange={handleScoreChange}
-        onTimeChange={handleTimeChange}
+        onGoalDistanceChange={handleGoalDistanceChange}
         onSignalChange={handleSignalChange}
+        onForkHintChange={handleForkHintChange}
         onTouchStateChange={handleTouchStateChange}
         onGoalReached={handleGoalReached}
       />
@@ -336,93 +413,134 @@ export function App() {
               </div>
             </section>
 
-            {/* しょうがいぶつ（3だんかい） & しんごう（でてくる / でてこない） */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <section className="flex flex-col gap-1.5">
-                <p className="text-[14px] font-extrabold text-[#6b4d24]">
-                  {APP_DATA.text.pickObstacle}
-                </p>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {APP_DATA.obstacleDensities.map((d) => {
-                    const active = d.id === obstacleDensity;
-                    return (
-                      <button
-                        key={d.id}
-                        type="button"
-                        onClick={() => handleSelectObstacleDensity(d.id)}
-                        className={`storybook-btn rounded-2xl py-2 px-1.5 flex items-center justify-center cursor-pointer ${
-                          active
-                            ? 'bg-[#ffe6b0] border-[2.5px] border-[#d98414] text-[#543406]'
-                            : 'bg-[#fffdf6] border-2 border-[#d4ba8b] text-[#6b4d24]'
-                        }`}
-                      >
-                        <span className="text-[13px] font-extrabold whitespace-nowrap leading-tight">
-                          {d.label}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
+            {/* こまかい せってい（折りたたみで さいしょの がめんを すっきり！） */}
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={handleToggleDetailSettings}
+                aria-expanded={showDetailSettings}
+                className="storybook-btn storybook-btn-cream w-full rounded-2xl px-4 py-2 flex items-center justify-between cursor-pointer"
+              >
+                <span className="text-[14px] font-extrabold text-[#6b4d24]">
+                  {APP_DATA.text.detailSettingsTitle}
+                </span>
+                <svg
+                  viewBox="0 0 24 24"
+                  className={`w-5 h-5 text-[#8a6d43] transition-transform duration-200 ${
+                    showDetailSettings ? 'rotate-180' : ''
+                  }`}
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="3"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <polyline points="6 9 12 15 18 9" />
+                </svg>
+              </button>
 
-              <section className="flex flex-col gap-1.5">
-                <p className="text-[14px] font-extrabold text-[#6b4d24]">
-                  {APP_DATA.text.pickSignal}
-                </p>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {APP_DATA.signalOptions.map((opt) => {
-                    const active = opt.enabled === signalsEnabled;
-                    return (
-                      <button
-                        key={opt.label}
-                        type="button"
-                        onClick={() => handleSelectSignalsEnabled(opt.enabled)}
-                        className={`storybook-btn rounded-2xl py-2 px-1.5 flex items-center justify-center cursor-pointer ${
-                          active
-                            ? 'bg-[#ffdcd4] border-[2.5px] border-[#d64e3b] text-[#7a2115]'
-                            : 'bg-[#fffdf6] border-2 border-[#d4ba8b] text-[#6b4d24]'
-                        }`}
-                      >
-                        <span className="text-[13px] font-extrabold whitespace-nowrap leading-tight">
-                          {opt.label}
-                        </span>
-                      </button>
-                    );
-                  })}
+              {showDetailSettings && (
+                <div className="rounded-2xl bg-[#fbf4e1] border-2 border-[#dfc999] p-3 flex flex-col gap-3">
+                  {/* しょうがいぶつ（3だんかい） & しんごう（あり / なし） */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <section className="flex flex-col gap-1.5">
+                      <p className="text-[14px] font-extrabold text-[#6b4d24]">
+                        {APP_DATA.text.pickObstacle}
+                      </p>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {APP_DATA.obstacleDensities.map((d) => {
+                          const active = d.id === obstacleDensity;
+                          return (
+                            <button
+                              key={d.id}
+                              type="button"
+                              onClick={() => handleSelectObstacleDensity(d.id)}
+                              className={`storybook-btn rounded-2xl py-2 px-1.5 flex items-center justify-center cursor-pointer ${
+                                active
+                                  ? 'bg-[#ffe6b0] border-[2.5px] border-[#d98414] text-[#543406]'
+                                  : 'bg-[#fffdf6] border-2 border-[#d4ba8b] text-[#6b4d24]'
+                              }`}
+                            >
+                              <span className="text-[13px] font-extrabold whitespace-nowrap leading-tight">
+                                {d.label}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </section>
+
+                    <section className="flex flex-col gap-1.5">
+                      <p className="text-[14px] font-extrabold text-[#6b4d24]">
+                        {APP_DATA.text.pickSignal}
+                      </p>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {APP_DATA.signalOptions.map((opt) => {
+                          const active = opt.enabled === signalsEnabled;
+                          return (
+                            <button
+                              key={opt.label}
+                              type="button"
+                              onClick={() => handleSelectSignalsEnabled(opt.enabled)}
+                              className={`storybook-btn rounded-2xl py-2 px-1.5 flex items-center justify-center cursor-pointer ${
+                                active
+                                  ? 'bg-[#ffdcd4] border-[2.5px] border-[#d64e3b] text-[#7a2115]'
+                                  : 'bg-[#fffdf6] border-2 border-[#d4ba8b] text-[#6b4d24]'
+                              }`}
+                            >
+                              <span className="text-[13px] font-extrabold whitespace-nowrap leading-tight">
+                                {opt.label}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  </div>
+
+                  {/* はしる ながさ */}
+                  <section className="flex flex-col gap-1.5">
+                    <p className="text-[14px] font-extrabold text-[#6b4d24]">
+                      {APP_DATA.text.pickCourse}
+                    </p>
+                    <div className="grid grid-cols-3 gap-2">
+                      {APP_DATA.courses.map((course) => {
+                        const active = course.id === courseLengthId;
+                        return (
+                          <button
+                            key={course.id}
+                            type="button"
+                            onClick={() => handleSelectCourse(course.id)}
+                            className={`storybook-btn rounded-2xl py-1.5 px-2 flex flex-col items-center justify-center cursor-pointer ${
+                              active
+                                ? 'bg-[#dff2c2] border-[2.5px] border-[#5f9640] text-[#2f541a]'
+                                : 'bg-[#fffdf6] border-2 border-[#d4ba8b] text-[#6b4d24]'
+                            }`}
+                          >
+                            <span className="text-[13px] font-extrabold whitespace-nowrap leading-tight">
+                              {course.label}
+                            </span>
+                            <span className="text-[10px] font-bold opacity-80 whitespace-nowrap leading-tight">
+                              {course.detailLabel}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
                 </div>
-              </section>
+              )}
             </div>
 
-            {/* はしる ながさ */}
-            <section className="flex flex-col gap-1.5">
-              <p className="text-[14px] font-extrabold text-[#6b4d24]">
-                {APP_DATA.text.pickCourse}
-              </p>
-              <div className="grid grid-cols-3 gap-2">
-                {APP_DATA.courses.map((course) => {
-                  const active = course.id === courseLengthId;
-                  return (
-                    <button
-                      key={course.id}
-                      type="button"
-                      onClick={() => handleSelectCourse(course.id)}
-                      className={`storybook-btn rounded-2xl py-1.5 px-2 flex flex-col items-center justify-center cursor-pointer ${
-                        active
-                          ? 'bg-[#dff2c2] border-[2.5px] border-[#5f9640] text-[#2f541a]'
-                          : 'bg-[#fffdf6] border-2 border-[#d4ba8b] text-[#6b4d24]'
-                      }`}
-                    >
-                      <span className="text-[13px] font-extrabold whitespace-nowrap leading-tight">
-                        {course.label}
-                      </span>
-                      <span className="text-[10px] font-bold opacity-80 whitespace-nowrap leading-tight">
-                        {course.detailLabel}
-                      </span>
-                    </button>
-                  );
-                })}
+            {/* こんかいの おでかけ ルート（ランダムな スタート・ゴール） */}
+            {!isEndless && (
+              <div className="rounded-2xl bg-[#fff7de] border-2 border-[#dfc388] px-3.5 py-2 flex items-center justify-center gap-2 text-[14px] sm:text-[15px] font-extrabold text-[#5a3b1e] flex-wrap">
+                <span className="truncate max-w-[44%]">{startLocation.label}</span>
+                <span className="text-[#c98018] shrink-0" aria-hidden="true">→</span>
+                <span className="truncate max-w-[44%]">{goalLocation.label}</span>
               </div>
-            </section>
+            )}
 
             {/* しゅっぱつ ぼたん */}
             <button
@@ -455,112 +573,146 @@ export function App() {
       {/* ========== ぷれいちゅう HUD（さんこうがぞうの ぬくもり ぱねる） ========== */}
       {(mode === 'playing' || mode === 'paused') && (
         <>
-          <div className="pointer-events-none absolute top-0 left-0 right-0 z-10 safe-pad-top safe-pad-x flex items-start justify-between gap-2">
-            {/* ひだりうえ：りんご かうんたー ＋ ぽーず ＋ のこりじかん */}
-            <div className="flex flex-col items-start gap-1.5 shrink-0">
-              <div className="pointer-events-auto storybook-panel rounded-[22px] pl-2 pr-2 py-1.5 flex items-center gap-2 sm:gap-2.5">
-                <div
-                  key={scorePopKey}
-                  className={scorePopKey > 0 ? 'animate-apple-pop shrink-0' : 'shrink-0'}
-                >
-                  <AppleIcon className="w-9 h-9 sm:w-10 sm:h-10" />
-                </div>
-                <div className="flex items-baseline gap-0.5 text-[#4d3820] whitespace-nowrap pr-0.5">
-                  <span className="text-[14px] sm:text-[17px] font-extrabold">
-                    {APP_DATA.text.appleLabel}：
-                  </span>
-                  <span className="text-[22px] sm:text-[26px] font-extrabold tabular-nums leading-none">
-                    {score}
-                  </span>
-                  <span className="text-[14px] sm:text-[17px] font-extrabold">
-                    {APP_DATA.text.appleUnit}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={handlePause}
-                  aria-label={APP_DATA.text.pauseTitle}
-                  className="storybook-btn storybook-btn-yellow w-9 h-9 sm:w-10 sm:h-10 rounded-full flex items-center justify-center shrink-0 cursor-pointer"
-                >
-                  <PauseIcon className="w-4 h-4 sm:w-5 sm:h-5" />
-                </button>
+          <div className="pointer-events-none absolute top-0 left-0 right-0 z-10 safe-pad-top safe-pad-x flex items-center justify-between gap-2">
+            {/* ひだり：りんご かうんたー ＋ ぽーず（1ぎょうで すっきり！） */}
+            <div className="pointer-events-auto storybook-panel rounded-[22px] pl-2 pr-1.5 py-1 flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <div
+                key={scorePopKey}
+                className={scorePopKey > 0 ? 'animate-apple-pop shrink-0' : 'shrink-0'}
+              >
+                <AppleIcon className="w-8 h-8 sm:w-9 sm:h-9" />
               </div>
-
-              {/* じかん かうんと / ずーっともーどの おわる ぼたん */}
-              {remainingTime !== null ? (
-                <div className="storybook-panel-soft rounded-xl px-3 py-1 text-[13px] font-extrabold text-[#5a3e1c] tabular-nums whitespace-nowrap">
-                  {APP_DATA.text.remainingLabel} {Math.ceil(remainingTime)}
-                  {APP_DATA.text.secondsUnit}
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => finishGame(score, false)}
-                  className="pointer-events-auto storybook-btn storybook-btn-cream rounded-xl px-3.5 py-1.5 text-[13px] font-extrabold whitespace-nowrap cursor-pointer"
-                >
-                  {APP_DATA.text.finishButton}
-                </button>
-              )}
+              <div className="flex items-baseline gap-0.5 text-[#4d3820] whitespace-nowrap pr-0.5">
+                <span className="text-[20px] sm:text-[24px] font-extrabold tabular-nums leading-none">
+                  {score}
+                </span>
+                <span className="text-[13px] sm:text-[15px] font-extrabold">
+                  {APP_DATA.text.appleUnit}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handlePause}
+                aria-label={APP_DATA.text.pauseTitle}
+                className="storybook-btn storybook-btn-yellow w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <PauseIcon className="w-4 h-4" />
+              </button>
             </div>
 
-            {/* みぎうえ：くるま きりかえ ＆ いろ きりかえ（えらんだ いろに すぐかわる！） */}
-            <div className="pointer-events-auto storybook-panel rounded-[22px] px-1.5 py-1.5 sm:px-2 flex flex-col gap-1.5 max-w-[54%] sm:max-w-none">
-              <div className="flex items-center gap-1 sm:gap-1.5">
-                {APP_DATA.vehicles.map((v) => {
-                  const active = v.id === vehicleId;
-                  return (
-                    <button
-                      key={v.id}
-                      type="button"
-                      onClick={() => handleSelectVehicle(v.id)}
-                      className={`storybook-btn rounded-xl px-1 py-1 sm:px-1.5 flex flex-col items-center justify-center cursor-pointer ${
-                        active
-                          ? 'bg-[#ffe899] border-2 border-[#d98414]'
-                          : 'bg-[#f8f1dd] border border-transparent hover:bg-[#fff6d6]'
-                      }`}
-                    >
-                      <VehiclePreviewSvg
-                        vehicleId={v.id}
-                        colorId={colorId}
-                        className="w-7 h-7 sm:w-9 sm:h-9"
-                      />
-                      <span className="hidden sm:block text-[10px] font-extrabold text-[#4d3820] whitespace-nowrap leading-none mt-0.5">
-                        {v.label}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* 4いろ すわっち（あか・あお・きいろ・みどり） */}
-              <div className="flex items-center justify-center gap-2 pb-0.5">
-                {APP_DATA.colors.map((c) => {
-                  const active = c.id === colorId;
-                  return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      onClick={() => handleSelectColor(c.id)}
-                      aria-label={c.label}
-                      className={`storybook-btn w-6 h-6 sm:w-7 sm:h-7 rounded-full cursor-pointer ${
-                        active
-                          ? 'ring-[2.5px] ring-[#d98414] ring-offset-1 ring-offset-[#fffdf5] scale-110'
-                          : 'opacity-85 hover:opacity-100'
-                      }`}
+            {/* みぎ：ゴールまでの しかく シークバー（すうじ なし！くるまが ゴールへ すすむよ） */}
+            {goalDistanceInfo !== null ? (
+              <div className="storybook-panel rounded-[22px] px-2.5 sm:px-3.5 py-1.5 flex items-center gap-2 sm:gap-2.5 flex-1 min-w-0 max-w-[440px]">
+                <div className="relative flex-1 min-w-[70px] h-8 flex items-center">
+                  {/* しーくばーの みち */}
+                  <div className="w-full h-3.5 sm:h-4 rounded-full bg-[#e6d7b5] border-2 border-[#bfa472] overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-[width] duration-75"
                       style={{
-                        background: `linear-gradient(180deg, ${c.swatchTop} 0%, ${c.swatchBottom} 100%)`,
-                        border: `2px solid ${c.border}`,
+                        width: `${Math.max(4, Math.min(100, goalDistanceInfo.progress * 100))}%`,
+                        background:
+                          'linear-gradient(90deg, #8ad95f 0%, #ffd84a 55%, #ff8259 100%)',
                       }}
                     />
-                  );
-                })}
+                  </div>
+                  {/* すたーと てん */}
+                  <span
+                    className="absolute left-0 top-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full bg-[#fffdf5] border-2 border-[#947748]"
+                    aria-hidden="true"
+                  />
+                  {/* はしる じぶんの くるま マーカー */}
+                  <div
+                    className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 transition-[left] duration-75 pointer-events-none drop-shadow-sm"
+                    style={{
+                      left: `${Math.max(6, Math.min(96, goalDistanceInfo.progress * 100))}%`,
+                    }}
+                  >
+                    <div className="rotate-[65deg]">
+                      <VehiclePreviewSvg
+                        vehicleId={vehicleId}
+                        colorId={colorId}
+                        className="w-7 h-7 sm:w-8 sm:h-8"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* ゴール 地点の イラスト（もじが よめなくても わかる！） */}
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <LocationMiniIcon
+                    locationId={goalLocationId}
+                    className="w-9 h-9 sm:w-10 sm:h-10 shrink-0"
+                  />
+                  <span className="hidden md:inline text-[13px] font-extrabold text-[#5a3e1c] whitespace-nowrap max-w-[110px] truncate">
+                    {goalLocation.label}
+                  </span>
+                </div>
               </div>
-            </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => finishGame(score, false)}
+                className="pointer-events-auto storybook-btn storybook-btn-cream rounded-2xl px-4 py-2 text-[14px] font-extrabold whitespace-nowrap cursor-pointer shrink-0"
+              >
+                {APP_DATA.text.finishButton}
+              </button>
+            )}
           </div>
 
-          {/* 画面じょうぶ：しんごう ＆ 停止線カウントダウン（こどもにも わかりやすい！） */}
+          {/* 分かれ道の 事前ガイド（数秒前に おおきな みぎ/ひだり やじるし！） */}
+          {mode === 'playing' && forkHint && !signalInfo && (
+            <div className="pointer-events-none absolute top-[68px] sm:top-[76px] left-0 right-0 z-10 safe-pad-top safe-pad-x flex justify-center px-3">
+              <div className="storybook-panel rounded-[26px] px-4 py-2 sm:px-6 sm:py-2.5 flex items-center gap-3 border-[3.5px] border-[#e68a1c] bg-[#fff8dc]">
+                {forkHint.side === 'left' ? (
+                  <>
+                    <span className="animate-nudge-left shrink-0">
+                      <svg viewBox="0 0 64 64" className="w-12 h-12 sm:w-14 sm:h-14" aria-hidden="true">
+                        <path
+                          d="M6 32 L30 10 L30 22 L56 22 L56 42 L30 42 L30 54 Z"
+                          fill="#ff8438"
+                          stroke="#4d3e31"
+                          strokeWidth="4"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    </span>
+                    <LocationMiniIcon
+                      locationId={forkHint.locationId}
+                      className="w-11 h-11 sm:w-12 sm:h-12 shrink-0"
+                    />
+                    <span className="text-[24px] sm:text-[28px] font-extrabold text-[#b84708] whitespace-nowrap leading-none">
+                      {APP_DATA.text.forkGoLeft}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-[24px] sm:text-[28px] font-extrabold text-[#b84708] whitespace-nowrap leading-none">
+                      {APP_DATA.text.forkGoRight}
+                    </span>
+                    <LocationMiniIcon
+                      locationId={forkHint.locationId}
+                      className="w-11 h-11 sm:w-12 sm:h-12 shrink-0"
+                    />
+                    <span className="animate-nudge-right shrink-0">
+                      <svg viewBox="0 0 64 64" className="w-12 h-12 sm:w-14 sm:h-14" aria-hidden="true">
+                        <path
+                          d="M58 32 L34 10 L34 22 L8 22 L8 42 L34 42 L34 54 Z"
+                          fill="#ff8438"
+                          stroke="#4d3e31"
+                          strokeWidth="4"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 画面じょうぶ：しんごう ＆ 停止線カウントダウン（1ぎょう HUD の すぐ下に すっきり配置） */}
           {mode === 'playing' && signalInfo && (
-            <div className="pointer-events-none absolute top-[92px] sm:top-[104px] lg:top-[10px] left-0 right-0 z-10 safe-pad-top safe-pad-x flex justify-center px-3">
+            <div className="pointer-events-none absolute top-[68px] sm:top-[76px] left-0 right-0 z-10 safe-pad-top safe-pad-x flex justify-center px-3">
               <div
                 className={`storybook-panel rounded-[22px] px-4 py-2 sm:px-5 sm:py-2.5 flex flex-col items-center gap-1 min-w-[230px] max-w-[330px] transition-transform ${
                   signalInfo.phase === 'red'
@@ -807,9 +959,18 @@ export function App() {
       {mode === 'result' && (
         <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#3b3022]/38 backdrop-blur-[2px] safe-pad-top safe-pad-bottom safe-pad-x">
           <div className="storybook-panel w-full max-w-[460px] rounded-[34px] px-6 py-7 sm:px-8 sm:py-8 flex flex-col items-center gap-4">
-            <h2 className="text-[32px] sm:text-[38px] font-extrabold text-[#e85535] tracking-wide">
-              {endedByGoal ? APP_DATA.text.goalTitle : APP_DATA.text.endTitle}
-            </h2>
+            <div className="flex flex-col items-center gap-1 text-center">
+              <h2 className="text-[28px] sm:text-[34px] font-extrabold text-[#e85535] tracking-wide leading-tight">
+                {endedByGoal
+                  ? `${goalLocation.label}${APP_DATA.text.arrivedSuffix}`
+                  : APP_DATA.text.endTitle}
+              </h2>
+              {endedByGoal && (
+                <p className="text-[14px] sm:text-[15px] font-extrabold text-[#7c5e35]">
+                  {startLocation.label} → {goalLocation.label}
+                </p>
+              )}
+            </div>
 
             {isNewRecord && (
               <p className="text-[16px] font-extrabold text-[#c47908] tracking-wide">
@@ -863,7 +1024,7 @@ export function App() {
             <div className="w-full flex flex-col sm:flex-row gap-2.5 pt-1">
               <button
                 type="button"
-                onClick={startGame}
+                onClick={handlePlayAgain}
                 className="storybook-btn storybook-btn-primary flex-1 py-3.5 rounded-[22px] text-[21px] font-extrabold cursor-pointer whitespace-nowrap"
               >
                 {APP_DATA.text.playAgain}

@@ -3,6 +3,8 @@ import { soundManager } from '../audio';
 import {
   computeRoadGeometry,
   drawAppleOnCanvas,
+  drawBoostPad,
+  drawBoostSpeedLines,
   drawConeObstacle,
   drawFloatingTexts,
   drawForkSign,
@@ -13,9 +15,9 @@ import {
   drawSideProp,
   drawSleepingRock,
   drawStopLine,
-  drawStructureSign,
   drawTrafficLightGantry,
   getEntityScreenPos,
+  getForkBranchState,
   getRoadSampleAtWorldY,
   worldYToScreenY,
   type FloatingText,
@@ -33,11 +35,14 @@ import {
   getCourseById,
   getObstacleDensityById,
   getVehicleById,
+  pickRandomDestination,
   type ColorId,
   type CourseLengthId,
+  type LocationId,
   type ObstacleDensityId,
   type VehicleId,
 } from '../gameData';
+import { drawLocationForkSign, drawLocationLandmark } from '../landmarks';
 
 export type GameMode = 'title' | 'playing' | 'paused' | 'result';
 
@@ -48,6 +53,17 @@ export interface SignalHudInfo {
   progress: number;
 }
 
+export interface GoalDistanceHudInfo {
+  meters: number;
+  /** 0 (しゅっぱつ) 〜 1 (ごーる) */
+  progress: number;
+}
+
+export interface ForkHintHudInfo {
+  side: 'left' | 'right';
+  locationId: LocationId;
+}
+
 interface GameCanvasProps {
   mode: GameMode;
   vehicleId: VehicleId;
@@ -55,10 +71,13 @@ interface GameCanvasProps {
   obstacleDensity: ObstacleDensityId;
   signalsEnabled: boolean;
   courseLengthId: CourseLengthId;
+  startLocationId: LocationId;
+  goalLocationId: LocationId;
   roundKey: number;
   onScoreChange: (score: number, isGolden: boolean) => void;
-  onTimeChange: (remainingSeconds: number | null) => void;
+  onGoalDistanceChange: (info: GoalDistanceHudInfo | null) => void;
   onSignalChange: (info: SignalHudInfo | null) => void;
+  onForkHintChange: (info: ForkHintHudInfo | null) => void;
   onTouchStateChange: (isTouching: boolean, showHint: boolean) => void;
   onGoalReached: (finalScore: number) => void;
 }
@@ -137,14 +156,18 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   obstacleDensity,
   signalsEnabled,
   courseLengthId,
+  startLocationId,
+  goalLocationId,
   roundKey,
   onScoreChange,
-  onTimeChange,
+  onGoalDistanceChange,
   onSignalChange,
+  onForkHintChange,
   onTouchStateChange,
   onGoalReached,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const goalTimeoutRef = useRef<number | null>(null);
 
   const modeRef = useRef<GameMode>(mode);
   const vehicleIdRef = useRef<VehicleId>(vehicleId);
@@ -152,10 +175,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   const obstacleDensityRef = useRef<ObstacleDensityId>(obstacleDensity);
   const signalsEnabledRef = useRef<boolean>(signalsEnabled);
   const courseLengthIdRef = useRef<CourseLengthId>(courseLengthId);
+  const startLocationIdRef = useRef<LocationId>(startLocationId);
+  const goalLocationIdRef = useRef<LocationId>(goalLocationId);
   const callbacksRef = useRef({
     onScoreChange,
-    onTimeChange,
+    onGoalDistanceChange,
     onSignalChange,
+    onForkHintChange,
     onTouchStateChange,
     onGoalReached,
   });
@@ -201,14 +227,30 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
   }, [courseLengthId]);
 
   useEffect(() => {
+    startLocationIdRef.current = startLocationId;
+  }, [startLocationId]);
+
+  useEffect(() => {
+    goalLocationIdRef.current = goalLocationId;
+  }, [goalLocationId]);
+
+  useEffect(() => {
     callbacksRef.current = {
       onScoreChange,
-      onTimeChange,
+      onGoalDistanceChange,
       onSignalChange,
+      onForkHintChange,
       onTouchStateChange,
       onGoalReached,
     };
-  }, [onScoreChange, onTimeChange, onSignalChange, onTouchStateChange, onGoalReached]);
+  }, [
+    onScoreChange,
+    onGoalDistanceChange,
+    onSignalChange,
+    onForkHintChange,
+    onTouchStateChange,
+    onGoalReached,
+  ]);
 
   const stateRef = useRef({
     width: 390,
@@ -221,11 +263,12 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     tiltAngle: 0,
     time: 0,
     score: 0,
-    remainingTime: null as number | null,
     goalTriggered: false,
     goalWorldY: null as number | null,
     invincibleTimer: 0,
     slowTimer: 0,
+    boostTimer: 0,
+    lastBoostWorldY: -9999,
     entityIdSeq: 1,
     signalIdSeq: 1,
     segments: [] as RoadSegment[],
@@ -252,19 +295,39 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       right: false,
       up: false,
     },
-    lastReportedTime: -1,
+    lastGoalKey: '',
     lastSignalKey: '',
+    lastForkHintKey: '',
     signalForcedHoldTimer: 0,
   });
 
   // まがりみち・わかれみち・しんごうの セグメントを さきまわりで つくる
   const ensureTrackSegments = () => {
     const s = stateRef.current;
+    const goalY = s.goalWorldY;
     const horizonY = s.scrollDistance + 3800;
+    const adventureCutoff =
+      goalY !== null
+        ? goalY - APP_DATA.road.goalOneLaneLead - APP_DATA.road.laneTransitionLength - 120
+        : Infinity;
 
     while (s.segmentCursorY < horizonY) {
+      // ゴールまえの 1しゃせん区間に入ったら まっすぐで きれいに つなぐ
+      if (goalY !== null && s.segmentCursorY >= adventureCutoff) {
+        const endTarget = goalY + 1400;
+        if (s.segmentCursorY < endTarget) {
+          s.segments.push({
+            kind: 'straight',
+            startY: s.segmentCursorY,
+            endY: endTarget,
+            amplitude: 0,
+          });
+          s.segmentCursorY = endTarget;
+        }
+        break;
+      }
+
       const idx = s.segmentStepIndex++;
-      // じゅんばんに たのしい へんか（まっすぐ → まがりみち → しんごう → わかれみち → まがりみち …）
       const pattern: ('straight' | 'curveLeft' | 'curveRight' | 'fork' | 'signal' | 'seaBridge' | 'overpass')[] =
         signalsEnabledRef.current
           ? ['seaBridge', 'signal', 'fork', 'overpass', 'curveRight', 'signal', 'fork', 'curveLeft']
@@ -272,87 +335,120 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       const nextType = idx === 0 ? 'straight' : pattern[(idx - 1) % pattern.length];
 
       if (nextType === 'straight') {
-        const len = 760;
+        const endY = 940;
         s.segments.push({
           kind: 'straight',
           startY: s.segmentCursorY,
-          endY: s.segmentCursorY + len,
+          endY: Math.max(s.segmentCursorY + 760, endY),
           amplitude: 0,
         });
-        s.segmentCursorY += len;
-      } else if (nextType === 'seaBridge' || nextType === 'overpass') {
-        const len = 1220;
-        s.segments.push({
-          kind: nextType,
-          startY: s.segmentCursorY,
-          endY: s.segmentCursorY + len,
-          amplitude: 0,
-        });
-        s.segmentCursorY += len;
-        const restLen = 300;
-        s.segments.push({
-          kind: 'straight',
-          startY: s.segmentCursorY,
-          endY: s.segmentCursorY + restLen,
-          amplitude: 0,
-        });
-        s.segmentCursorY += restLen;
-      } else if (nextType === 'curveLeft' || nextType === 'curveRight') {
-        const len = 980;
-        s.segments.push({
-          kind: nextType as RoadSegmentKind,
-          startY: s.segmentCursorY,
-          endY: s.segmentCursorY + len,
-          amplitude: 145,
-        });
-        s.segmentCursorY += len;
-        const restLen = 300;
-        s.segments.push({
-          kind: 'straight',
-          startY: s.segmentCursorY,
-          endY: s.segmentCursorY + restLen,
-          amplitude: 0,
-        });
-        s.segmentCursorY += restLen;
-      } else if (nextType === 'fork') {
-        const len = 1160;
-        s.segments.push({
-          kind: 'fork',
-          startY: s.segmentCursorY,
-          endY: s.segmentCursorY + len,
-          amplitude: 0,
-        });
-        s.segmentCursorY += len;
-        const restLen = 320;
-        s.segments.push({
-          kind: 'straight',
-          startY: s.segmentCursorY,
-          endY: s.segmentCursorY + restLen,
-          amplitude: 0,
-        });
-        s.segmentCursorY += restLen;
-      } else if (nextType === 'signal') {
-        const leadLen = 1180;
-        const afterLen = 360;
-        const stopY = s.segmentCursorY + leadLen;
-        s.segments.push({
-          kind: 'straight',
-          startY: s.segmentCursorY,
-          endY: stopY + afterLen,
-          amplitude: 0,
-        });
-        if (signalsEnabledRef.current) {
-          s.signals.push({
-            id: s.signalIdSeq++,
-            stopLineWorldY: stopY,
-            phase: 'yellow',
-            waitTimer: 0,
-            greenTimer: 0,
-            bonusGiven: false,
-            resolved: false,
+        s.segmentCursorY = Math.max(s.segmentCursorY + 760, endY);
+      } else {
+        const estLen =
+          nextType === 'seaBridge' || nextType === 'overpass'
+            ? 1520
+            : nextType === 'fork'
+              ? 1480
+              : nextType === 'signal'
+                ? 1540
+                : 1280;
+
+        // ゴール手前の 1しゃせん区間にはみ出しそうな場合は ここで まっすぐに 切り替える
+        if (goalY !== null && s.segmentCursorY + estLen > adventureCutoff + 100) {
+          const endTarget = goalY + 1400;
+          s.segments.push({
+            kind: 'straight',
+            startY: s.segmentCursorY,
+            endY: endTarget,
+            amplitude: 0,
           });
+          s.segmentCursorY = endTarget;
+          break;
         }
-        s.segmentCursorY += leadLen + afterLen;
+
+        if (nextType === 'seaBridge' || nextType === 'overpass') {
+          const len = 1220;
+          s.segments.push({
+            kind: nextType,
+            startY: s.segmentCursorY,
+            endY: s.segmentCursorY + len,
+            amplitude: 0,
+          });
+          s.segmentCursorY += len;
+          const restLen = 300;
+          s.segments.push({
+            kind: 'straight',
+            startY: s.segmentCursorY,
+            endY: s.segmentCursorY + restLen,
+            amplitude: 0,
+          });
+          s.segmentCursorY += restLen;
+        } else if (nextType === 'curveLeft' || nextType === 'curveRight') {
+          const len = 980;
+          s.segments.push({
+            kind: nextType as RoadSegmentKind,
+            startY: s.segmentCursorY,
+            endY: s.segmentCursorY + len,
+            amplitude: 145,
+          });
+          s.segmentCursorY += len;
+          const restLen = 300;
+          s.segments.push({
+            kind: 'straight',
+            startY: s.segmentCursorY,
+            endY: s.segmentCursorY + restLen,
+            amplitude: 0,
+          });
+          s.segmentCursorY += restLen;
+        } else if (nextType === 'fork') {
+          const len = 1240;
+          const goalLoc = goalLocationIdRef.current;
+          const wrongLoc = pickRandomDestination(goalLoc);
+          const correctSide: 'left' | 'right' = Math.random() < 0.5 ? 'left' : 'right';
+          s.segments.push({
+            kind: 'fork',
+            startY: s.segmentCursorY,
+            endY: s.segmentCursorY + len,
+            amplitude: 0,
+            leftLocationId: correctSide === 'left' ? goalLoc : wrongLoc,
+            rightLocationId: correctSide === 'right' ? goalLoc : wrongLoc,
+            correctSide,
+            chosenBranch: null,
+            branchVisualT: 0,
+            detourResolved: false,
+          });
+          s.segmentCursorY += len;
+          const restLen = 300;
+          s.segments.push({
+            kind: 'straight',
+            startY: s.segmentCursorY,
+            endY: s.segmentCursorY + restLen,
+            amplitude: 0,
+          });
+          s.segmentCursorY += restLen;
+        } else if (nextType === 'signal') {
+          const leadLen = 1180;
+          const afterLen = 360;
+          const stopY = s.segmentCursorY + leadLen;
+          s.segments.push({
+            kind: 'straight',
+            startY: s.segmentCursorY,
+            endY: stopY + afterLen,
+            amplitude: 0,
+          });
+          if (signalsEnabledRef.current) {
+            s.signals.push({
+              id: s.signalIdSeq++,
+              stopLineWorldY: stopY,
+              phase: 'yellow',
+              waitTimer: 0,
+              greenTimer: 0,
+              bonusGiven: false,
+              resolved: false,
+            });
+          }
+          s.segmentCursorY += leadLen + afterLen;
+        }
       }
     }
 
@@ -363,9 +459,13 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
   // ラウンド リセット
   useEffect(() => {
+    if (goalTimeoutRef.current !== null) {
+      window.clearTimeout(goalTimeoutRef.current);
+      goalTimeoutRef.current = null;
+    }
+
     const s = stateRef.current;
     const course = getCourseById(courseLengthIdRef.current);
-    const density = getObstacleDensityById(obstacleDensityRef.current);
 
     s.scrollDistance = 0;
     s.score = 0;
@@ -376,6 +476,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     s.tiltAngle = 0;
     s.invincibleTimer = 0;
     s.slowTimer = 0;
+    s.boostTimer = 0;
+    s.lastBoostWorldY = -9999;
     s.signalForcedHoldTimer = 0;
     s.entities = [];
     s.particles = [];
@@ -385,66 +487,46 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
     s.segmentCursorY = -400;
     s.segmentStepIndex = 0;
     s.goalTriggered = false;
-    s.goalWorldY = null;
-    s.remainingTime = course.durationSeconds;
+    // 最初から ゴール地点の ワールドYを 固定し、周りの景色と一緒に 画面外から 近づいてくるようにする！
+    s.goalWorldY = course.goalDistancePx;
     s.activePointerId = null;
     s.isPointerHeld = false;
     s.idleSeconds = 0;
     s.hintVisible = true;
-    s.lastReportedTime = -1;
+    s.lastGoalKey = '';
     s.lastSignalKey = '';
+    s.lastForkHintKey = '';
     s.lastSafeLane = 1;
-    s.nextSpawnWorldY = 580;
+    s.nextSpawnWorldY = 700;
 
     ensureTrackSegments();
 
-    // スタート画面・はじめに 画面上にある りんごと しょうがいぶつ
-    const initialRows = [
-      { wy: 170, appleLane: 1, obsLane: 2, obsKind: 'rock' as const },
-      { wy: 310, appleLane: -1, obsLane: 0, obsKind: 'cone' as const },
-      { wy: 450, appleLane: 1, obsLane: -1, obsKind: 'cone' as const },
-      { wy: 590, appleLane: 0, obsLane: 2, obsKind: 'cone' as const },
-    ];
-    initialRows.forEach((row) => {
-      if (row.appleLane >= 0) {
-        s.entities.push({
-          id: s.entityIdSeq++,
-          lane: row.appleLane,
-          xRatio: (row.appleLane + 0.5) / 3,
-          worldY: row.wy,
-          branch: null,
-          type: 'item',
-          kind: 'apple',
-          size: 56,
-          seed: Math.random() * 10,
-        });
-      }
-      if (row.obsLane >= 0 && density.spawnChance > 0) {
-        if (density.id === 'normal' || row.obsLane === 2) {
-          s.entities.push({
-            id: s.entityIdSeq++,
-            lane: row.obsLane,
-            xRatio: (row.obsLane + 0.5) / 3,
-            worldY: row.wy,
-            branch: null,
-            type: 'obstacle',
-            kind: row.obsKind,
-            size: row.obsKind === 'cone' ? 58 : 66,
-            seed: Math.random() * 10,
-            spin: 0,
-            vx: 0,
-            vy: 0,
-          });
-        }
-      }
+    // スタート直後の 1しゃせん区間には 障害物を 置かず、りんごを まっすぐ並べる
+    [250, 410, 560].forEach((wy) => {
+      s.entities.push({
+        id: s.entityIdSeq++,
+        lane: 1,
+        xRatio: 0.5,
+        worldY: wy,
+        branch: null,
+        type: 'item',
+        kind: 'apple',
+        size: 54,
+        seed: Math.random() * 10,
+      });
     });
-    s.nextSpawnWorldY = 760;
 
     s.sideProps = createInitialSideProps(0, s.height);
     s.nextSidePropWorldY = s.height + 360;
 
-    callbacksRef.current.onTimeChange(s.remainingTime);
+    if (s.goalWorldY !== null) {
+      const meters = Math.ceil(s.goalWorldY / APP_DATA.roadEvents.pixelsPerMeter);
+      callbacksRef.current.onGoalDistanceChange({ meters, progress: 0 });
+    } else {
+      callbacksRef.current.onGoalDistanceChange(null);
+    }
     callbacksRef.current.onSignalChange(null);
+    callbacksRef.current.onForkHintChange(null);
     callbacksRef.current.onTouchStateChange(false, true);
   }, [roundKey]);
 
@@ -532,19 +614,49 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       const s = stateRef.current;
       if (s.goalTriggered) return;
 
+      // ゴール地点の すぐ手前〜奥には 障害物・りんごを 置かない
+      if (s.goalWorldY !== null && worldY > s.goalWorldY - 140) return;
+
       // 停止線の まわりには 障害物を 置かずに スッキリ 止まれるようにする
       const nearSignal = s.signals.some(
         (sig) => Math.abs(worldY - sig.stopLineWorldY) < 210
       );
       if (nearSignal) return;
 
-      const sample = getRoadSampleAtWorldY(s.segments, worldY, geo);
+      // 分かれ道の 大きな道路上かんばんの 真上には りんごを 重ねない
+      const nearForkBillboard = s.segments.some(
+        (seg) => seg.kind === 'fork' && Math.abs(worldY - (seg.startY + 380)) < 120
+      );
+      if (nearForkBillboard) return;
+
+      const sample = getRoadSampleAtWorldY(s.segments, worldY, geo, s.goalWorldY);
       const density = getObstacleDensityById(obstacleDensityRef.current);
 
-      if (sample.forkIslandAmount > 0.32) {
+      // 1しゃせん区間（スタート直後 / ゴール直前）は 安全に りんごを まんなかに 置く
+      if (sample.laneBlend < 0.6) {
+        const isGolden = Math.random() < 0.14;
+        s.entities.push({
+          id: s.entityIdSeq++,
+          lane: 1,
+          xRatio: 0.5,
+          worldY,
+          branch: null,
+          type: 'item',
+          kind: isGolden ? 'goldenApple' : 'apple',
+          size: isGolden ? 60 : 54,
+          seed: Math.random() * 10,
+        });
+        return;
+      }
+
+      if (sample.forkLeftCenterX !== undefined && sample.forkIslandAmount > 0.25) {
         // 分かれ道：両方のルートに りんごと ときどき ごほうび きんのりんご！
+        // （すでに片方を選び終わった後は、行かなかった側にもうりんごを置かない）
         const goldenSide: 'left' | 'right' = Math.random() < 0.5 ? 'left' : 'right';
-        (['left', 'right'] as const).forEach((branch) => {
+        const branches: ('left' | 'right')[] = sample.forkChosenBranch
+          ? [sample.forkChosenBranch]
+          : ['left', 'right'];
+        branches.forEach((branch) => {
           const isGold = branch === goldenSide && Math.random() < 0.28;
           s.entities.push({
             id: s.entityIdSeq++,
@@ -586,9 +698,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       });
 
       // 障害物（えらんだ「おおさ」に 合わせて 出す！）
+      let obstacleLane = -1;
       if (density.spawnChance > 0 && Math.random() < density.spawnChance) {
         const otherLanes = candidates.filter((l) => l !== appleLane);
         const chosenLane = otherLanes[Math.floor(Math.random() * otherLanes.length)];
+        obstacleLane = chosenLane;
         const isRock = Math.random() < 0.36;
         s.entities.push({
           id: s.entityIdSeq++,
@@ -603,6 +717,24 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           spin: 0,
           vx: 0,
           vy: 0,
+        });
+      }
+
+      // かそくたいる（ふむと 0.5びょう 2ばいすぴーど！障害物と かぶらない レーンに おく）
+      if (worldY - s.lastBoostWorldY >= 920 && Math.random() < 0.28) {
+        const boostCandidates = candidates.filter((l) => l !== obstacleLane);
+        const boostLane = boostCandidates[Math.floor(Math.random() * boostCandidates.length)];
+        s.lastBoostWorldY = worldY;
+        s.entities.push({
+          id: s.entityIdSeq++,
+          lane: boostLane,
+          xRatio: (boostLane + 0.5) / 3,
+          worldY: worldY + (boostLane === appleLane ? 92 : 0),
+          branch: null,
+          type: 'boost',
+          kind: 'boostPad',
+          size: 88,
+          seed: Math.random() * 10,
         });
       }
     };
@@ -638,15 +770,28 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           s.signalForcedHoldTimer = Math.max(0, s.signalForcedHoldTimer - dt);
         }
 
-        const accelerating =
-          playerHoldingAccel && !s.goalTriggered && s.signalForcedHoldTimer <= 0;
+        if (s.boostTimer > 0) {
+          s.boostTimer = Math.max(0, s.boostTimer - dt);
+        }
 
-        const maxSpeed =
+        const isBoosting =
+          s.boostTimer > 0 && !s.goalTriggered && s.signalForcedHoldTimer <= 0;
+        const accelerating =
+          (playerHoldingAccel || isBoosting) && !s.goalTriggered && s.signalForcedHoldTimer <= 0;
+
+        const baseMaxSpeed =
           APP_DATA.road.baseScrollSpeed *
           vehicle.speedMultiplier *
           (s.slowTimer > 0 ? 0.44 : 1.0);
+        const maxSpeed = isBoosting
+          ? baseMaxSpeed * APP_DATA.roadEvents.boostSpeedMultiplier
+          : baseMaxSpeed;
 
-        if (accelerating) {
+        if (isBoosting) {
+          // 踏んだしゅんかんから 2倍スピードで 疾走！
+          s.speed = maxSpeed;
+          s.idleSeconds = 0;
+        } else if (accelerating) {
           s.speed = Math.min(maxSpeed, s.speed + APP_DATA.road.accelRate * dt);
           s.idleSeconds = 0;
           if (s.hintVisible) {
@@ -672,39 +817,87 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           s.targetXRatio += dt * 0.95 * vehicle.steerMultiplier;
         }
 
-        // 現在の道路状態（まがりみち・わかれみち）を取得
-        const currentSample = getRoadSampleAtWorldY(s.segments, s.scrollDistance, geo);
+        // 分かれ道の せんたく確定・まわりみち判定・滑らかな 枝わかれ アニメーション
+        for (let fi = 0; fi < s.segments.length; fi++) {
+          const seg = s.segments[fi];
+          if (seg.kind !== 'fork') continue;
+          const splitWorldY = seg.startY + (seg.endY - seg.startY) * 0.24;
+          if (seg.chosenBranch === null && s.scrollDistance >= splitWorldY) {
+            const forkNow = getForkBranchState(seg, s.scrollDistance, geo);
+            const carAbsX = geo.width / 2 + (s.playerXRatio - 0.5) * geo.roadWidth;
+            const picked: 'left' | 'right' = carAbsX < geo.width / 2 ? 'left' : 'right';
+            seg.chosenBranch = picked;
+            s.activeBranch = picked;
+
+            // 選んだ道の 座標系へ 0pxズレで ぴったり 切り替え！
+            const branchCx = picked === 'left' ? forkNow.leftCenterX : forkNow.rightCenterX;
+            const shiftRatio = (branchCx - geo.width / 2) / geo.roadWidth;
+            s.playerXRatio -= shiftRatio;
+            s.targetXRatio -= shiftRatio;
+            s.vehicleStartRatio -= shiftRatio;
+
+            if (!seg.detourResolved && s.goalWorldY !== null && seg.correctSide) {
+              seg.detourResolved = true;
+              const carXNow = branchCx + (s.playerXRatio - 0.5) * geo.roadWidth;
+              if (picked === seg.correctSide) {
+                soundManager.playSignalGoodStop();
+                spawnBurst(carXNow, geo.vehicleY - 30, '#ffd84a', 14, true);
+                s.floatingTexts.push({
+                  x: carXNow,
+                  y: geo.vehicleY - geo.vehicleH * 0.7,
+                  text: APP_DATA.text.correctForkWord,
+                  life: 1.25,
+                  maxLife: 1.25,
+                  color: '#b8ff9e',
+                });
+              } else {
+                // 反対の道へ すすんだら まわりみち！（ゴール距離をのばして 道もなめらかに延長）
+                const extra = APP_DATA.roadEvents.detourDistancePx;
+                s.goalWorldY += extra;
+                const lastSeg = s.segments[s.segments.length - 1];
+                if (lastSeg && lastSeg.kind === 'straight') {
+                  lastSeg.endY = Math.max(lastSeg.endY, s.goalWorldY + 1400);
+                  s.segmentCursorY = Math.max(s.segmentCursorY, lastSeg.endY);
+                }
+                const remainPx = Math.max(0, s.goalWorldY - s.scrollDistance);
+                const meters = Math.ceil(remainPx / APP_DATA.roadEvents.pixelsPerMeter);
+                const progress = Math.max(0, Math.min(1, s.scrollDistance / s.goalWorldY));
+                s.lastGoalKey = `${meters}:${Math.round(progress * 50)}`;
+                callbacksRef.current.onGoalDistanceChange({ meters, progress });
+
+                soundManager.playBump();
+                spawnBurst(carXNow, geo.vehicleY - 24, '#ffd97a', 10, false);
+                s.floatingTexts.push({
+                  x: carXNow,
+                  y: geo.vehicleY - geo.vehicleH * 0.7,
+                  text: APP_DATA.text.detourWord,
+                  life: 1.45,
+                  maxLife: 1.45,
+                  color: '#ffd97a',
+                });
+              }
+            }
+          }
+          if (seg.chosenBranch !== null && (seg.branchVisualT ?? 0) < 1) {
+            seg.branchVisualT = Math.min(1, (seg.branchVisualT ?? 0) + dt * 1.45);
+          }
+        }
+
+        // 現在の道路状態（まがりみち・わかれみち・1しゃせん）を取得
+        const currentSample = getRoadSampleAtWorldY(s.segments, s.scrollDistance, geo, s.goalWorldY);
         const carHalfPx = geo.vehicleW * 0.48;
         const shoulderPad = 10;
 
-        if (currentSample.islandHalfWidth > 2) {
-          // 島が出ている間は 選んだ分岐道路内に ぴったり 収める
-          if (s.activeBranch === null) {
-            s.activeBranch = s.targetXRatio < 0.5 ? 'left' : 'right';
-          }
-          let minPx: number;
-          let maxPx: number;
-          if (s.activeBranch === 'left') {
-            minPx = -(currentSample.outerHalfWidth - carHalfPx - shoulderPad);
-            maxPx = -(currentSample.islandHalfWidth + carHalfPx + shoulderPad);
-          } else {
-            minPx = currentSample.islandHalfWidth + carHalfPx + shoulderPad;
-            maxPx = currentSample.outerHalfWidth - carHalfPx - shoulderPad;
-          }
-          // もし幅がとても狭い場合は 中央に まとめる
-          if (minPx > maxPx) {
-            const mid = (minPx + maxPx) / 2;
-            minPx = mid;
-            maxPx = mid;
-          }
-          const minRatio = 0.5 + minPx / geo.roadWidth;
-          const maxRatio = 0.5 + maxPx / geo.roadWidth;
+        if (currentSample.forkLeftCenterX !== undefined && currentSample.forkIslandAmount > 0.02) {
+          // 枝わかれ後は 選んだ道（centerX, outerHalfWidth）の中に ぴったり 収める
+          const maxOffsetPx = Math.max(10, currentSample.outerHalfWidth - carHalfPx - shoulderPad);
+          const minRatio = 0.5 - maxOffsetPx / geo.roadWidth;
+          const maxRatio = 0.5 + maxOffsetPx / geo.roadWidth;
           s.targetXRatio = Math.max(minRatio, Math.min(maxRatio, s.targetXRatio));
         } else {
           if (currentSample.forkAmount < 0.05) {
             s.activeBranch = null;
-          } else if (currentSample.forkIslandAmount <= 0.02) {
-            // 入口の 広い場所では 自由に 左右のルートを 選べる！
+          } else {
             s.activeBranch = s.targetXRatio < 0.5 ? 'left' : 'right';
           }
           const outerHalf = currentSample.outerHalfWidth;
@@ -816,21 +1009,58 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           callbacksRef.current.onSignalChange(hudSignal);
         }
 
-        // たいまー（みじかい / ふつう もーど）
-        if (s.remainingTime !== null && !s.goalTriggered) {
-          s.remainingTime = Math.max(0, s.remainingTime - dt);
-          const ceilSec = Math.ceil(s.remainingTime);
-          if (ceilSec !== s.lastReportedTime) {
-            s.lastReportedTime = ceilSec;
-            callbacksRef.current.onTimeChange(ceilSec);
+        // ========== 分かれ道 事前案内（数秒前に みぎ/ひだり おおきな やじるし！）==========
+        let hudForkHint: ForkHintHudInfo | null = null;
+        if (s.goalWorldY !== null && !s.goalTriggered) {
+          const upcomingFork = s.segments.find((seg) => {
+            if (seg.kind !== 'fork' || !seg.correctSide || seg.chosenBranch != null) return false;
+            const splitWorldY = seg.startY + (seg.endY - seg.startY) * 0.24;
+            const distToSplit = splitWorldY - s.scrollDistance;
+            return distToSplit > -40 && distToSplit <= 1350;
+          });
+          if (upcomingFork && upcomingFork.correctSide) {
+            const locId =
+              upcomingFork.correctSide === 'left'
+                ? upcomingFork.leftLocationId
+                : upcomingFork.rightLocationId;
+            if (locId) {
+              hudForkHint = {
+                side: upcomingFork.correctSide,
+                locationId: locId,
+              };
+            }
           }
-          if (s.remainingTime <= 0) {
+        }
+        const forkHintKey = hudForkHint ? `${hudForkHint.side}:${hudForkHint.locationId}` : 'none';
+        if (forkHintKey !== s.lastForkHintKey) {
+          s.lastForkHintKey = forkHintKey;
+          callbacksRef.current.onForkHintChange(hudForkHint);
+        }
+
+        // きょりベースの ゴール 判定（ゴール地点の建物とテープが 画面外から 近づいてくる！）
+        if (s.goalWorldY !== null && !s.goalTriggered) {
+          const remainPx = Math.max(0, s.goalWorldY - s.scrollDistance);
+          const meters = Math.ceil(remainPx / APP_DATA.roadEvents.pixelsPerMeter);
+          const progress = Math.max(0, Math.min(1, s.scrollDistance / s.goalWorldY));
+          const goalKey = `${Math.round(progress * 200)}`;
+          if (goalKey !== s.lastGoalKey) {
+            s.lastGoalKey = goalKey;
+            callbacksRef.current.onGoalDistanceChange({ meters, progress });
+          }
+
+          if (s.scrollDistance >= s.goalWorldY) {
             s.goalTriggered = true;
-            s.goalWorldY = s.scrollDistance + 280;
             soundManager.stopEngine();
             soundManager.playGoal();
             callbacksRef.current.onSignalChange(null);
-            setTimeout(() => {
+            callbacksRef.current.onForkHintChange(null);
+            callbacksRef.current.onGoalDistanceChange({ meters: 0, progress: 1 });
+            const carX = currentSample.centerX + (s.playerXRatio - 0.5) * geo.roadWidth;
+            spawnBurst(carX, geo.vehicleY - 36, '#ffd84a', 18, true);
+            spawnBurst(carX - 42, geo.vehicleY - 12, '#ff7864', 10, true);
+            spawnBurst(carX + 42, geo.vehicleY - 12, '#6be07d', 10, true);
+            goalTimeoutRef.current = window.setTimeout(() => {
+              goalTimeoutRef.current = null;
               callbacksRef.current.onGoalReached(stateRef.current.score);
             }, 920);
           }
@@ -862,6 +1092,23 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         const hitW = geo.vehicleW * 0.44;
         const hitH = geo.vehicleH * 0.42;
 
+        // かそくちゅうは 豪快な ひばな・ほのおの しっぽ を どんどん だす！
+        if (isBoosting) {
+          for (let bi = 0; bi < 3; bi++) {
+            s.particles.push({
+              x: playerPxX + (Math.random() - 0.5) * geo.vehicleW * 0.72,
+              y: playerPxY + geo.vehicleH * 0.42,
+              vx: (Math.random() - 0.5) * 140,
+              vy: 280 + Math.random() * 240,
+              size: 6 + Math.random() * 6,
+              life: 0.24 + Math.random() * 0.14,
+              maxLife: 0.38,
+              color: bi === 0 ? '#3ee6ff' : bi === 1 ? '#ffe44d' : '#ff7b3b',
+              shape: bi === 2 ? 'star' : 'circle',
+            });
+          }
+        }
+
         s.entities.forEach((ent) => {
           if (ent.bumped) {
             ent.worldY += (ent.vy ?? 0) * dt;
@@ -878,7 +1125,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
             ent,
             s.segments,
             s.scrollDistance,
-            geo
+            geo,
+            s.goalWorldY
           );
           const dx = Math.abs(ex - playerPxX);
           const dy = Math.abs(ey - playerPxY);
@@ -915,6 +1163,29 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                   color: '#fff6b8',
                 });
               }
+            }
+          } else if (ent.type === 'boost' && !s.goalTriggered) {
+            const boostRx = hitW + geo.laneWidth * 0.34;
+            const boostRy = hitH + ent.size * 0.42;
+            if (dx < boostRx && dy < boostRy) {
+              ent.collected = true;
+              s.boostTimer = APP_DATA.roadEvents.boostDurationSeconds;
+              s.slowTimer = 0;
+              s.speed =
+                APP_DATA.road.baseScrollSpeed *
+                vehicle.speedMultiplier *
+                APP_DATA.roadEvents.boostSpeedMultiplier;
+              soundManager.playBoost();
+              spawnBurst(playerPxX, playerPxY, '#3ee6ff', 18, true);
+              spawnBurst(playerPxX, playerPxY + 20, '#ffe44d', 12, true);
+              s.floatingTexts.push({
+                x: playerPxX,
+                y: playerPxY - geo.vehicleH * 0.65,
+                text: APP_DATA.text.boostWord,
+                life: 0.85,
+                maxLife: 0.85,
+                color: '#7ef3ff',
+              });
             }
           } else if (ent.type === 'obstacle' && s.invincibleTimer <= 0 && !s.goalTriggered) {
             const obsRx = hitW * 0.8 + ent.size * 0.28;
@@ -961,35 +1232,138 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
 
       // ========== 描画 ==========
+      const isBoostingDraw = currentMode === 'playing' && s.boostTimer > 0;
+      const shakePower = isBoostingDraw
+        ? Math.min(1, s.boostTimer / 0.35) * 3.0
+        : 0;
+      ctx.save();
+      if (shakePower > 0.1) {
+        ctx.translate(
+          (Math.random() - 0.5) * shakePower * 2,
+          (Math.random() - 0.5) * shakePower * 2
+        );
+      }
+
       const drawSegments = currentMode === 'title' ? [] : s.segments;
-      drawGrassAndRoad(ctx, geo, drawSegments, s.scrollDistance, s.time);
+      const drawGoalY = currentMode === 'title' ? null : s.goalWorldY;
+      drawGrassAndRoad(ctx, geo, drawSegments, s.scrollDistance, s.time, drawGoalY);
 
       // わきの き・おはな
       s.sideProps.forEach((prop) => {
-        drawSideProp(ctx, geo, drawSegments, s.scrollDistance, prop, s.time);
+        drawSideProp(ctx, geo, drawSegments, s.scrollDistance, prop, s.time, drawGoalY);
       });
 
       if (currentMode !== 'title') {
-        // 分かれ道・海の橋・高架道路まえの かんばん
+        // スタート地点：左右どちらにも テーマに合った 建物・あそび場・駐車場などを配置！
+        const startWorldY = 180;
+        const startSy = worldYToScreenY(startWorldY, s.scrollDistance, geo);
+        if (startSy > -260 && startSy < geo.height + 260) {
+          const startSample = getRoadSampleAtWorldY(s.segments, startWorldY, geo, s.goalWorldY);
+          const roadLeftEdge = startSample.centerX - startSample.outerHalfWidth;
+          const roadRightEdge = startSample.centerX + startSample.outerHalfWidth;
+          drawLocationLandmark(
+            ctx,
+            startLocationIdRef.current,
+            roadLeftEdge,
+            'left',
+            startSy,
+            roadLeftEdge,
+            'main',
+            s.time
+          );
+          drawLocationLandmark(
+            ctx,
+            startLocationIdRef.current,
+            roadRightEdge,
+            'right',
+            startSy,
+            geo.width - roadRightEdge,
+            'companion',
+            s.time
+          );
+        }
+
+        // ゴール地点：左右どちらにも テーマに合った 建物・風景を配置（画面外から近づく！）
+        if (s.goalWorldY !== null) {
+          const goalLandmarkWorldY = s.goalWorldY + 130;
+          const goalLandmarkSy = worldYToScreenY(goalLandmarkWorldY, s.scrollDistance, geo);
+          if (goalLandmarkSy > -260 && goalLandmarkSy < geo.height + 260) {
+            const goalSample = getRoadSampleAtWorldY(
+              s.segments,
+              goalLandmarkWorldY,
+              geo,
+              s.goalWorldY
+            );
+            const roadLeftEdge = goalSample.centerX - goalSample.outerHalfWidth;
+            const roadRightEdge = goalSample.centerX + goalSample.outerHalfWidth;
+            drawLocationLandmark(
+              ctx,
+              goalLocationIdRef.current,
+              roadLeftEdge,
+              'left',
+              goalLandmarkSy,
+              roadLeftEdge,
+              'companion',
+              s.time
+            );
+            drawLocationLandmark(
+              ctx,
+              goalLocationIdRef.current,
+              roadRightEdge,
+              'right',
+              goalLandmarkSy,
+              geo.width - roadRightEdge,
+              'main',
+              s.time
+            );
+          }
+        }
+
+        // 分かれ道：路面の やじるし ＋ 左右それぞれの 道路上に 大胆に 表示する おおきな イラスト付き かんばん！
         s.segments.forEach((seg) => {
-          if (seg.kind === 'fork') {
-            const signWorldY = seg.startY + 46;
-            const sy = worldYToScreenY(signWorldY, s.scrollDistance, geo);
-            if (sy > -90 && sy < geo.height + 90) {
-              const sample = getRoadSampleAtWorldY(s.segments, signWorldY, geo);
-              drawForkSign(ctx, sample.centerX, sy);
-            }
-          } else if (seg.kind === 'seaBridge') {
-            const signWorldY = seg.startY + 18;
-            const sy = worldYToScreenY(signWorldY, s.scrollDistance, geo);
-            if (sy > -90 && sy < geo.height + 90) {
-              drawStructureSign(ctx, geo.width / 2, sy, APP_DATA.text.bridgeSignLabel, 'sea');
-            }
-          } else if (seg.kind === 'overpass') {
-            const signWorldY = seg.startY + 18;
-            const sy = worldYToScreenY(signWorldY, s.scrollDistance, geo);
-            if (sy > -90 && sy < geo.height + 90) {
-              drawStructureSign(ctx, geo.width / 2, sy, APP_DATA.text.overpassSignLabel, 'sky');
+          if (seg.kind !== 'fork') return;
+          const arrowWorldY = seg.startY + 46;
+          const arrowSy = worldYToScreenY(arrowWorldY, s.scrollDistance, geo);
+          if (arrowSy > -90 && arrowSy < geo.height + 90) {
+            const sample = getRoadSampleAtWorldY(s.segments, arrowWorldY, geo, s.goalWorldY);
+            drawForkSign(ctx, sample.centerX, arrowSy);
+          }
+
+          if (seg.leftLocationId && seg.rightLocationId) {
+            const signWorldY = seg.startY + 380;
+            const signSy = worldYToScreenY(signWorldY, s.scrollDistance, geo);
+            if (signSy > -180 && signSy < geo.height + 200) {
+              const forkAtSign = getForkBranchState(seg, signWorldY, geo);
+              const isUndecided = seg.chosenBranch == null;
+              const centerGap = Math.abs(forkAtSign.rightCenterX - forkAtSign.leftCenterX);
+              const leftMaxW = isUndecided
+                ? Math.max(108, centerGap - 14)
+                : Math.max(120, forkAtSign.leftHalfW * 2.1);
+              const rightMaxW = isUndecided
+                ? Math.max(108, centerGap - 14)
+                : Math.max(120, forkAtSign.rightHalfW * 2.1);
+              drawLocationForkSign(
+                ctx,
+                seg.leftLocationId,
+                forkAtSign.leftCenterX,
+                'left',
+                signSy,
+                forkAtSign.leftHalfW * 2,
+                leftMaxW,
+                isUndecided,
+                s.time
+              );
+              drawLocationForkSign(
+                ctx,
+                seg.rightLocationId,
+                forkAtSign.rightCenterX,
+                'right',
+                signSy,
+                forkAtSign.rightHalfW * 2,
+                rightMaxW,
+                isUndecided,
+                s.time
+              );
             }
           }
         });
@@ -998,27 +1372,51 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         s.signals.forEach((sig) => {
           const sy = worldYToScreenY(sig.stopLineWorldY, s.scrollDistance, geo);
           if (sy > -90 && sy < geo.height + 90) {
-            const sample = getRoadSampleAtWorldY(s.segments, sig.stopLineWorldY, geo);
-            drawStopLine(ctx, sample.centerX, geo.roadWidth, sy, sig.phase, s.time);
+            const sample = getRoadSampleAtWorldY(s.segments, sig.stopLineWorldY, geo, s.goalWorldY);
+            drawStopLine(ctx, sample.centerX, sample.outerHalfWidth * 2, sy, sig.phase, s.time);
           }
         });
 
-        // ごーるてーぷ
+        // ごーるてーぷ（1しゃせん道路の幅にぴったり・周りの景色と一緒に近づく！）
         if (s.goalWorldY !== null) {
           const gy = worldYToScreenY(s.goalWorldY, s.scrollDistance, geo);
           if (gy > -60 && gy < geo.height + 60) {
-            const sample = getRoadSampleAtWorldY(s.segments, s.goalWorldY, geo);
-            drawGoalTape(ctx, sample.centerX, geo.roadWidth, gy);
+            const sample = getRoadSampleAtWorldY(s.segments, s.goalWorldY, geo, s.goalWorldY);
+            drawGoalTape(ctx, sample.centerX, sample.outerHalfWidth * 2, gy);
           }
         }
 
-        // りんご & しょうがいぶつ
+        // かそくたいる（くるまの 下の 路面に ぴったり 表示）
         s.entities.forEach((ent) => {
+          if (ent.type !== 'boost') return;
           const { x: ex, y: ey } = getEntityScreenPos(
             ent,
             s.segments,
             s.scrollDistance,
-            geo
+            geo,
+            s.goalWorldY
+          );
+          if (ey < -120 || ey > geo.height + 120) return;
+          drawBoostPad(
+            ctx,
+            ex,
+            ey,
+            Math.max(54, geo.laneWidth * 0.78),
+            ent.size,
+            s.time,
+            ent.seed
+          );
+        });
+
+        // りんご & しょうがいぶつ
+        s.entities.forEach((ent) => {
+          if (ent.type === 'boost') return;
+          const { x: ex, y: ey } = getEntityScreenPos(
+            ent,
+            s.segments,
+            s.scrollDistance,
+            geo,
+            s.goalWorldY
           );
           if (ey < -100 || ey > geo.height + 100) return;
 
@@ -1042,7 +1440,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
 
       // くるま 描画
-      const carSample = getRoadSampleAtWorldY(drawSegments, s.scrollDistance, geo);
+      const carSample = getRoadSampleAtWorldY(drawSegments, s.scrollDistance, geo, drawGoalY);
       const carX = carSample.centerX + (s.playerXRatio - 0.5) * geo.roadWidth;
       const idleBounce = s.speed < 20 ? Math.sin(s.time * 5.2) * 1.4 : 0;
       const speedRatio =
@@ -1059,7 +1457,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         s.tiltAngle,
         currentMode === 'title' ? 0.35 : speedRatio,
         s.invincibleTimer,
-        s.time
+        s.time,
+        currentMode === 'playing' ? s.boostTimer : 0
       );
 
       // しんごうき（くるまの 上に かさなるように 最後に 描画）
@@ -1068,11 +1467,11 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
           const gantryWorldY = sig.stopLineWorldY + 62;
           const sy = worldYToScreenY(gantryWorldY, s.scrollDistance, geo);
           if (sy > -120 && sy < geo.height + 120) {
-            const sample = getRoadSampleAtWorldY(s.segments, gantryWorldY, geo);
+            const sample = getRoadSampleAtWorldY(s.segments, gantryWorldY, geo, s.goalWorldY);
             drawTrafficLightGantry(
               ctx,
               sample.centerX,
-              geo.roadWidth,
+              sample.outerHalfWidth * 2,
               sy,
               sig.phase,
               s.time
@@ -1082,6 +1481,19 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       }
 
       drawParticles(ctx, s.particles);
+      ctx.restore();
+
+      // 画面いっぱいの 疾走 すぴーどらいん（シェイクの外に 描いて 爽快感アップ！）
+      if (isBoostingDraw) {
+        drawBoostSpeedLines(
+          ctx,
+          geo,
+          s.boostTimer,
+          APP_DATA.roadEvents.boostDurationSeconds,
+          s.time
+        );
+      }
+
       drawFloatingTexts(ctx, s.floatingTexts);
 
       rafId = requestAnimationFrame(tick);
@@ -1091,6 +1503,10 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
 
     return () => {
       cancelAnimationFrame(rafId);
+      if (goalTimeoutRef.current !== null) {
+        window.clearTimeout(goalTimeoutRef.current);
+        goalTimeoutRef.current = null;
+      }
       window.removeEventListener('resize', resize);
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);

@@ -1,5 +1,5 @@
 import React from 'react';
-import { getColorById, type ColorId, type VehicleId } from '../gameData';
+import { getColorById, type ColorId, type LocationId, type VehicleId } from '../gameData';
 
 /** えほんふうの りんご SVG */
 export const AppleIcon: React.FC<{ className?: string }> = ({ className = 'w-10 h-10' }) => (
@@ -272,3 +272,90 @@ export const ArrowRightHintIcon: React.FC<{ className?: string }> = ({ className
     />
   </svg>
 );
+
+/** シークバーの ゴールに 表示する 7つの ちてん ミニアイコン（幼児にも ひとめで わかる！） */
+export const LocationMiniIcon: React.FC<{
+  locationId: LocationId;
+  className?: string;
+}> = ({ locationId, className = 'w-9 h-9' }) => {
+  const ink = '#4d3e31';
+  const bgMap: Record<LocationId, string> = {
+    kindergarten: '#ffe4ea',
+    mall: '#fff1cc',
+    station: '#ddf3e0',
+    office: '#dcecfc',
+    supermarket: '#e5f5d8',
+    airport: '#d8f1fc',
+    restaurant: '#ffe4dc',
+  };
+
+  return (
+    <svg viewBox="0 0 64 64" className={className} aria-hidden="true">
+      <circle cx="32" cy="32" r="28" fill={bgMap[locationId]} stroke={ink} strokeWidth="3.2" />
+      {locationId === 'kindergarten' && (
+        <g>
+          <rect x="17" y="28" width="30" height="18" rx="4" fill="#f9e3b4" stroke={ink} strokeWidth="2.6" />
+          <path d="M13 30 L32 14 L51 30 Z" fill="#ef6a56" stroke={ink} strokeWidth="2.6" strokeLinejoin="round" />
+          <rect x="22" y="34" width="7" height="7" fill="#8ac8f2" stroke={ink} strokeWidth="1.8" />
+          <rect x="35" y="34" width="7" height="7" fill="#8ac8f2" stroke={ink} strokeWidth="1.8" />
+          <circle cx="32" cy="25" r="4.5" fill="#fffdf7" stroke={ink} strokeWidth="2" />
+          <path d="M42 14 L52 18 L42 22 Z" fill="#ffd54a" stroke={ink} strokeWidth="1.8" strokeLinejoin="round" />
+        </g>
+      )}
+      {locationId === 'mall' && (
+        <g>
+          <path d="M25 23 A7 7 0 0 1 39 23" fill="none" stroke="#c97816" strokeWidth="3.5" strokeLinecap="round" />
+          <path d="M19 24 L45 24 L48 47 L16 47 Z" fill="#ff9259" stroke={ink} strokeWidth="2.6" strokeLinejoin="round" />
+          <circle cx="32" cy="35" r="5.5" fill="#ffe159" stroke={ink} strokeWidth="2.2" />
+        </g>
+      )}
+      {locationId === 'station' && (
+        <g>
+          <line x1="16" y1="48" x2="48" y2="48" stroke="#7c746a" strokeWidth="3" strokeLinecap="round" />
+          <rect x="18" y="17" width="28" height="28" rx="7" fill="#52bf72" stroke={ink} strokeWidth="2.6" />
+          <rect x="19" y="33" width="26" height="4" fill="#fffdf7" />
+          <rect x="22" y="22" width="20" height="9" rx="3" fill="#9cd6f7" stroke={ink} strokeWidth="2" />
+          <circle cx="24" cy="41" r="2.8" fill="#ffea75" />
+          <circle cx="40" cy="41" r="2.8" fill="#ffea75" />
+        </g>
+      )}
+      {locationId === 'office' && (
+        <g>
+          <rect x="19" y="14" width="26" height="35" rx="4" fill="#4e8ed1" stroke={ink} strokeWidth="2.6" />
+          <rect x="23" y="20" width="4.5" height="5" fill="#e8f5ff" />
+          <rect x="30" y="20" width="4.5" height="5" fill="#e8f5ff" />
+          <rect x="37" y="20" width="4.5" height="5" fill="#e8f5ff" />
+          <rect x="23" y="28" width="4.5" height="5" fill="#e8f5ff" />
+          <rect x="30" y="28" width="4.5" height="5" fill="#e8f5ff" />
+          <rect x="37" y="28" width="4.5" height="5" fill="#e8f5ff" />
+          <rect x="28" y="42" width="8" height="7" fill="#ffe585" />
+        </g>
+      )}
+      {locationId === 'supermarket' && (
+        <g>
+          <rect x="17" y="31" width="30" height="16" rx="4" fill="#68b863" stroke={ink} strokeWidth="2.6" />
+          <path d="M25 34 V45 M32 34 V45 M39 34 V45" stroke="#528040" strokeWidth="2.4" strokeLinecap="round" />
+          <circle cx="32" cy="26" r="10" fill="#ef493c" stroke={ink} strokeWidth="2.4" />
+          <ellipse cx="37" cy="16" rx="5.5" ry="3" transform="rotate(-26 37 16)" fill="#73cc65" stroke={ink} strokeWidth="1.8" />
+        </g>
+      )}
+      {locationId === 'airport' && (
+        <g transform="translate(32 32) rotate(-32)">
+          <path d="M-2 -17 L7 -17 L4 0 L7 17 L-2 17 L-6 0 Z" fill="#4fa3f0" stroke={ink} strokeWidth="2.2" strokeLinejoin="round" />
+          <rect x="-18" y="-5" width="36" height="10" rx="5" fill="#fffdf7" stroke={ink} strokeWidth="2.2" />
+          <path d="M-16 -2 L-19 -9 L-11 -3 Z" fill="#ef6a56" stroke={ink} strokeWidth="2" strokeLinejoin="round" />
+        </g>
+      )}
+      {locationId === 'restaurant' && (
+        <g>
+          <circle cx="32" cy="33" r="13" fill="#fffdf7" stroke="#c94c38" strokeWidth="3" />
+          <circle cx="32" cy="33" r="6.5" fill="#ffd257" />
+          <path d="M13 45 V21 M10 21 V28 M16 21 V28" stroke="#5c534a" strokeWidth="2.6" strokeLinecap="round" />
+          <path d="M51 45 V20" stroke="#5c534a" strokeWidth="2.6" strokeLinecap="round" />
+          <path d="M51 20 Q56 28 51 34 Z" fill="#d3dae0" stroke="#5c534a" strokeWidth="1.6" />
+        </g>
+      )}
+    </svg>
+  );
+};
+
