@@ -295,7 +295,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       if (lastKept) {
         s.segmentCursorY = lastKept.endY;
       }
+      const entityCutY = lastKept ? lastKept.endY : safeKeepY;
       ensureTrackSegments();
+      pruneFutureEntities(entityCutY);
       const hudInfo = buildGoalHudInfo();
       if (hudInfo) {
         s.lastGoalKey = `${hudInfo.meters}:${Math.round(hudInfo.progress * 200)}:${hudInfo.reachedCount}`;
@@ -409,6 +411,36 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       totalStops: s.stopWorldYs.length,
       nextLocationId: rt[nextIdx] ?? rt[rt.length - 1],
     };
+  };
+
+  // 分かれ道の入口看板・真ん中・左右の目的地イラスト（上向き矢印含む）と重なる範囲を判定
+  const isBlockedByFork = (
+    worldY: number,
+    segments: RoadSegment[],
+    entityHalfH: number
+  ): boolean => {
+    const entityPad = entityHalfH + 16;
+    return segments.some((seg) => {
+      if (seg.kind !== 'fork') return false;
+      const signWorldY = seg.startY + (seg.endY - seg.startY) * 0.31;
+      // 入口の矢印看板(seg.startY + 46)〜分岐の真ん中〜左右の目的地絵(最大スケール時の上矢印+143px)を丸ごと保護
+      const zoneStart = seg.startY - entityPad;
+      const zoneEnd = signWorldY + 144 + entityPad;
+      return worldY >= zoneStart && worldY <= zoneEnd;
+    });
+  };
+
+  // セグメント再生成時に、差し替えた区間以降の古いエンティティと分岐禁止ゾーン内のエンティティを整理
+  const pruneFutureEntities = (cutY: number) => {
+    const s = stateRef.current;
+    s.entities = s.entities.filter((ent) => {
+      if (ent.worldY >= cutY) return false;
+      const halfH = ent.type === 'boost' ? 55 : Math.max(44, ent.size * 0.7);
+      return !isBlockedByFork(ent.worldY, s.segments, halfH);
+    });
+    if (s.nextSpawnWorldY > cutY) {
+      s.nextSpawnWorldY = Math.max(s.scrollDistance + 240, cutY);
+    }
   };
 
   // まがりみち・わかれみち・しんごうの セグメントを さきまわりで つくる
@@ -794,13 +826,8 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       );
       if (nearSignal) return;
 
-      // 分かれ道の 大きな道路上かんばんの 真上には りんごを 重ねない
-      const nearForkBillboard = s.segments.some(
-        (seg) =>
-          seg.kind === 'fork' &&
-          Math.abs(worldY - (seg.startY + (seg.endY - seg.startY) * 0.31)) < 110
-      );
-      if (nearForkBillboard) return;
+      // 分かれ道の入口看板・真ん中・左右の目的地絵（上矢印含む）の上には アイテム・障害物・ダッシュを 置かない
+      if (isBlockedByFork(worldY, s.segments, 44)) return;
 
       const cpYs = s.stopWorldYs.slice(0, -1);
       const sample = getRoadSampleAtWorldY(s.segments, worldY, geo, s.goalWorldY, cpYs);
@@ -823,7 +850,7 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         return;
       }
 
-      if (sample.forkLeftCenterX !== undefined && sample.forkIslandAmount > 0.25) {
+      if (sample.forkLeftCenterX !== undefined && sample.forkIslandAmount >= 0.9) {
         // 分かれ道：両方のルートに りんごと ときどき ごほうび きんのりんご！
         // （すでに片方を選び終わった後は、行かなかった側にもうりんごを置かない）
         const goldenSide: 'left' | 'right' = Math.random() < 0.5 ? 'left' : 'right';
@@ -874,42 +901,48 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
       // 障害物（えらんだ「おおさ」に 合わせて 出す！）
       let obstacleLane = -1;
       if (density.spawnChance > 0 && Math.random() < density.spawnChance) {
-        const otherLanes = candidates.filter((l) => l !== appleLane);
-        const chosenLane = otherLanes[Math.floor(Math.random() * otherLanes.length)];
-        obstacleLane = chosenLane;
-        const isRock = Math.random() < 0.36;
-        s.entities.push({
-          id: s.entityIdSeq++,
-          lane: chosenLane,
-          xRatio: (chosenLane + 0.5) / 3,
-          worldY: worldY + (Math.random() - 0.5) * 24,
-          branch: null,
-          type: 'obstacle',
-          kind: isRock ? 'rock' : 'cone',
-          size: isRock ? 66 : 58,
-          seed: Math.random() * 10,
-          spin: 0,
-          vx: 0,
-          vy: 0,
-        });
+        const obsWorldY = worldY + (Math.random() - 0.5) * 24;
+        if (!isBlockedByFork(obsWorldY, s.segments, 36)) {
+          const otherLanes = candidates.filter((l) => l !== appleLane);
+          const chosenLane = otherLanes[Math.floor(Math.random() * otherLanes.length)];
+          obstacleLane = chosenLane;
+          const isRock = Math.random() < 0.36;
+          s.entities.push({
+            id: s.entityIdSeq++,
+            lane: chosenLane,
+            xRatio: (chosenLane + 0.5) / 3,
+            worldY: obsWorldY,
+            branch: null,
+            type: 'obstacle',
+            kind: isRock ? 'rock' : 'cone',
+            size: isRock ? 66 : 58,
+            seed: Math.random() * 10,
+            spin: 0,
+            vx: 0,
+            vy: 0,
+          });
+        }
       }
 
       // かそくたいる（ふむと 2びょう 2ばいすぴーど！障害物と かぶらない レーンに おく）
       if (worldY - s.lastBoostWorldY >= 920 && Math.random() < 0.28) {
         const boostCandidates = candidates.filter((l) => l !== obstacleLane);
         const boostLane = boostCandidates[Math.floor(Math.random() * boostCandidates.length)];
-        s.lastBoostWorldY = worldY;
-        s.entities.push({
-          id: s.entityIdSeq++,
-          lane: boostLane,
-          xRatio: (boostLane + 0.5) / 3,
-          worldY: worldY + (boostLane === appleLane ? 92 : 0),
-          branch: null,
-          type: 'boost',
-          kind: 'boostPad',
-          size: 88,
-          seed: Math.random() * 10,
-        });
+        const boostWorldY = worldY + (boostLane === appleLane ? 92 : 0);
+        if (!isBlockedByFork(boostWorldY, s.segments, 55)) {
+          s.lastBoostWorldY = worldY;
+          s.entities.push({
+            id: s.entityIdSeq++,
+            lane: boostLane,
+            xRatio: (boostLane + 0.5) / 3,
+            worldY: boostWorldY,
+            branch: null,
+            type: 'boost',
+            kind: 'boostPad',
+            size: 88,
+            seed: Math.random() * 10,
+          });
+        }
       }
     };
 
@@ -1077,7 +1110,9 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
                 if (lastKept) {
                   s.segmentCursorY = lastKept.endY;
                 }
+                const entityCutY = lastKept ? lastKept.endY : keepEnd;
                 ensureTrackSegments();
+                pruneFutureEntities(entityCutY);
 
                 const hudInfo = buildGoalHudInfo();
                 if (hudInfo) {
