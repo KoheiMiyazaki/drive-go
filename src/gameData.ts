@@ -458,6 +458,13 @@ export const APP_DATA = {
     boostWord: 'びゅーん！',
     startSignPrefix: 'しゅっぱつ：',
     goalSignPrefix: 'ごーる：',
+    installButton: 'アプリをインストール',
+    installGuideTitle: 'ホーム画面に ついかしよう',
+    installGuideIosStep1: '1. がめんの「きょうゆう」ボタンを おす',
+    installGuideIosStep2: '2.「ホーム画面に ついか」を えらぶ',
+    installGuideOtherText:
+      'ブラウザの メニューから「アプリをインストール」または「ホーム画面に ついか」を えらんでね。',
+    installGuideClose: 'とじる',
   },
 
   /** どうろ・すぽーん ぱらめーた */

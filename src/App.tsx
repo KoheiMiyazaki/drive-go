@@ -18,6 +18,7 @@ import {
   SoundOnIcon,
   VehiclePreviewSvg,
 } from './components/Icons';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import {
   APP_DATA,
   getColorById,
@@ -566,6 +567,11 @@ export function App() {
                 </span>
               </div>
             )}
+
+            {/* アプリを インストール（スタンドアロンきどうじは じどうで ひひょうじ） */}
+            <div className="flex justify-center">
+              <PWAInstallButton />
+            </div>
           </div>
         </div>
       )}

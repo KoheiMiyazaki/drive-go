@@ -237,6 +237,23 @@ export const SoundOffIcon: React.FC<{ className?: string }> = ({ className = 'w-
   </svg>
 );
 
+export const InstallIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
+  <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M12 3v12" />
+    <polyline points="7 10 12 15 17 10" />
+    <path d="M5 19h14a2 2 0 0 0 2-2v-1" />
+    <path d="M3 16v1a2 2 0 0 0 2 2" />
+  </svg>
+);
+
+export const ShareIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
+  <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M12 15V4" />
+    <polyline points="8 8 12 4 16 8" />
+    <path d="M5 12v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" />
+  </svg>
+);
+
 export const ArrowLeftHintIcon: React.FC<{ className?: string }> = ({ className = 'w-9 h-9' }) => (
   <svg viewBox="0 0 48 48" className={className} aria-hidden="true">
     <defs>
